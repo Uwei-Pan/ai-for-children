@@ -74,14 +74,27 @@ def build_holdout_set() -> list[dict]:
     return rows
 
 
-def build_all_records() -> list[dict]:
-    """Every teacher-labelled record (leave-one-student-out), for a large-sample final comparison only."""
+def student_groups() -> dict[str, str]:
+    """Split students into groups A (tuning) and B (confirmation) with similar record counts."""
     items, _ = load_store("strength_kb_real")
+    counts = Counter(it["student_id"] for it in items if it["source"] == "counseling_record")
+    groups, totals = {}, {"a": 0, "b": 0}
+    for student, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        g = min(totals, key=totals.get)
+        groups[student] = g
+        totals[g] += n
+    return groups
+
+
+def build_all_records(group: str | None = None) -> list[dict]:
+    """Every teacher-labelled record (leave-one-student-out); group "a"/"b" keeps one half of the students."""
+    items, _ = load_store("strength_kb_real")
+    groups = student_groups() if group else {}
     return [
         {"id": it["id"], "text": it["text"], "expected": [it["label"]], "expected_sprout": [],
          "type": RECORD_TYPE, "student_id": it["student_id"], "class": "demonstrated"}
         for it in items
-        if it["source"] == "counseling_record"
+        if it["source"] == "counseling_record" and (not group or groups.get(it["student_id"]) == group)
     ]
 
 

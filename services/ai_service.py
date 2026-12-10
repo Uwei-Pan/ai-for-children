@@ -726,6 +726,17 @@ detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都�
         ],
         "reply_examples": [f"{r.get('event', '')} → {r.get('reply', '')}" for r in replies],
     }
+    if os.getenv("RAG_WITH_FULL_DEFS", "0") == "1":
+        # All 24 definitions plus the similar labelled sentences; no candidate restriction.
+        reference = f"""{_build_full_reference()}
+
+{examples_text}
+（相似句子是老師過去的實際標註，可以參考老師對這類行為習慣怎麼判斷，但最後仍要符合定義。）
+
+老師在相似情境的回應方式（只學語氣和做法，不要照抄句子）：
+{format_reply_examples(replies)}"""
+        info["allowed_strengths"] = []
+        info["full_defs"] = True
     return reference, info
 
 

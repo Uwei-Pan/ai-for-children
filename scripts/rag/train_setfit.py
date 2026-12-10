@@ -87,9 +87,14 @@ def main() -> None:
     parser.add_argument("--full", action="store_true", help="train one model on everything (for the app)")
     parser.add_argument("--base", default=BASE_MODEL, help="sentence-transformers base model")
     parser.add_argument("--out", default=str(PREDICTIONS))
+    parser.add_argument("--all-records", action="store_true", help="predict every teacher record (for group A/B)")
     args = parser.parse_args()
     items, _ = load_store("strength_kb")
     eval_rows = build_test_set() + build_dev_set() + build_holdout_set()
+    if args.all_records:
+        from tune_dev import build_all_records
+
+        eval_rows += build_all_records()
     eval_texts = {r["text"] for r in eval_rows}
 
     if args.full:
@@ -105,7 +110,9 @@ def main() -> None:
     folds = [set(students[i::FOLDS]) for i in range(FOLDS)]
     predictions: dict[str, list] = {}
     for n, fold in enumerate(folds):
-        rows = _training_rows(items, fold, eval_texts, seed=n)
+        # With --all-records every record is evaluated, so only this group's sentences are held out.
+        banned = {r["text"] for r in eval_rows if r.get("student_id") in fold or not r.get("student_id")} if args.all_records else eval_texts
+        rows = _training_rows(items, fold, banned, seed=n)
         started = time.time()
         print(f"第 {n + 1} 組：排除 {len(fold)} 位學生，訓練 {len(rows)} 句，{len(Counter(r['label'] for r in rows))} 類", flush=True)
         model = train(rows, args.base)
@@ -116,6 +123,8 @@ def main() -> None:
         print(f"  完成，{time.time() - started:.0f} 秒，預測 {len(texts)} 句", flush=True)
     Path(args.out).write_text(json.dumps(predictions, ensure_ascii=False, indent=1), encoding="utf-8")
 
+    if args.all_records:
+        return
     # Quick, LLM-free check: is SetFit's best guess the teacher's label?
     for name, rows in (("測試集", build_test_set()), ("開發集", build_dev_set()), ("保留集", build_holdout_set())):
         records = [r for r in rows if r["type"] == "輔導紀錄改寫"]
