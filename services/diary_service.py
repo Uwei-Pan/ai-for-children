@@ -248,3 +248,25 @@ def _parse_json_list(raw_value: Any) -> list[dict[str, Any]]:
     except (TypeError, json.JSONDecodeError):
         return []
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def list_diary_events(child_id: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Events the AI split recent diaries into, for the teacher view (newest diary first)."""
+    _ensure_diary_analysis_cache_table()
+    rows = fetch_all(
+        """
+        SELECT analysis_json, UNIX_TIMESTAMP(created_at) AS created_ts
+        FROM diary_analysis_cache
+        WHERE child_id = %s
+        ORDER BY created_at DESC, id DESC
+        LIMIT %s
+        """,
+        (child_id, limit),
+    )
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        result = _parse_analysis_json(row.get("analysis_json"))
+        for event in result.get("diary_events") or []:
+            if isinstance(event, dict) and event.get("evidence"):
+                events.append({**event, "created_ts": row.get("created_ts")})
+    return events

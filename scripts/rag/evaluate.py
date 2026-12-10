@@ -28,6 +28,7 @@ import statistics
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 
 from common import PROJECT_ROOT, RAG_DATA_DIR, RAG_SEED_DIR, parallel_map, require_api_key, write_json
 from services.ai_service import _analyze_with_gemini
@@ -36,13 +37,20 @@ from services.rag_service import REPLY_STORE_ENV, STRENGTH_STORE_ENV, embed_text
 PER_STRENGTH = 5
 EVAL_CHILD = {"child_id": "eval_child", "name": "小朋友"}
 REPORT_PATH = PROJECT_ROOT / "docs" / "rag_eval_report.md"
+REPORT_PATH_ENV = "RAG_EVAL_REPORT"
 
 VARIANTS = {
-    "baseline": {"mode": "baseline", "strength_store": "strength_kb", "reply_store": "reply_kb"},
-    "rag_real": {"mode": "rag", "strength_store": "strength_kb_real", "reply_store": "reply_kb_real"},
-    "rag": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb"},
+    "baseline": {"mode": "baseline", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0},
+    "rag_real": {"mode": "rag", "strength_store": "strength_kb_real", "reply_store": "reply_kb_real", "definitions": 0},
+    "rag": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0},
+    "rag_def": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 1},
 }
-VARIANT_NAMES = {"baseline": "現在的做法", "rag_real": "RAG（只用真實資料）", "rag": "RAG（真實＋生成資料）"}
+VARIANT_NAMES = {
+    "baseline": "現在的做法",
+    "rag_real": "RAG（只用真實資料）",
+    "rag": "RAG（真實＋生成資料）",
+    "rag_def": "RAG（真實＋生成＋定義候選）",
+}
 RECORD_TYPE = "輔導紀錄改寫"
 
 
@@ -91,6 +99,7 @@ def _use_variant(name: str) -> str:
     config = VARIANTS[name]
     os.environ[STRENGTH_STORE_ENV] = config["strength_store"]
     os.environ[REPLY_STORE_ENV] = config["reply_store"]
+    os.environ["RAG_DEFINITION_CANDIDATES"] = str(config["definitions"])
     return config["mode"]
 
 
@@ -253,6 +262,7 @@ def _combine(summaries: list[dict]) -> dict:
 
 
 def write_report(tests: list[dict], runs: list[dict], sweep: list[dict] | None) -> None:
+    report_path = Path(os.getenv(REPORT_PATH_ENV) or REPORT_PATH)
     names = list(runs[0]["summaries"])
     combined = {name: _combine([run["summaries"][name] for run in runs]) for name in names}
 
@@ -358,8 +368,8 @@ def write_report(tests: list[dict], runs: list[dict], sweep: list[dict] | None) 
         for name in names:
             lines.append(f"- {VARIANT_NAMES[name]}：{by_id[name].get(test['id'], {}).get('reply', '')}")
         lines.append("")
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -392,7 +402,7 @@ def main() -> None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         write_json(RAG_DATA_DIR / f"eval_results_{stamp}.json", {"runs": runs})
         write_report(tests, runs, sweep)
-    print(f"報告：{REPORT_PATH}")
+    print(f"報告：{os.getenv(REPORT_PATH_ENV) or REPORT_PATH}")
 
 
 if __name__ == "__main__":

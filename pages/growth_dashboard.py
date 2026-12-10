@@ -17,6 +17,8 @@ from services.avatar_assets import (
 from pages.counselor_gate import counselor_unlocked
 from services.child_service import get_child
 from services.growth_dashboard_service import build_growth_dashboard
+from services.diary_service import list_diary_events
+from services.safety_service import to_taipei_time
 from services.sprout_service import list_sprouts
 
 
@@ -376,6 +378,7 @@ def _render_teacher_sprouts(child_id: str, dashboard: dict[str, Any]) -> None:
             return
         _render_sprout_cards(dashboard, sprouts)
         _render_sprout_table(sprouts)
+        _render_diary_events(child_id)
 
 
 def _render_sprout_cards(dashboard: dict[str, Any], sprouts: list[dict[str, Any]]) -> None:
@@ -430,3 +433,28 @@ def _render_sprout_table(sprouts: list[dict[str, Any]]) -> None:
         )
     # A dataframe shows the child's words as plain text (no Markdown or HTML rendering).
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+
+EVENT_TYPE_LABELS = {"demonstrated": "做到了", "intention": "🌱 萌芽", "none": "沒有品格"}
+
+
+def _render_diary_events(child_id: str) -> None:
+    st.markdown("**最近日記拆出的事件**")
+    try:
+        events = list_diary_events(child_id)
+    except DatabaseConnectionError as exc:
+        st.error(str(exc))
+        return
+    if not events:
+        st.caption("目前沒有拆好事件的日記。新寫的日記會先切成一件一件的事再判斷。")
+        return
+    rows = []
+    for event in events:
+        created = to_taipei_time(event.get("created_ts"))
+        kind = str(event.get("evidence_type") or "none").lower()
+        label = EVENT_TYPE_LABELS.get(kind, kind)
+        if kind != "none" and event.get("strength_name"):
+            label = f"{label}：{event['strength_name']}"
+        rows.append({"日期": created.strftime("%Y-%m-%d") if created else "", "事件（日記原句）": event["evidence"], "判斷": label})
+    # Plain-text table: the child's words are never rendered as Markdown or HTML.
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")

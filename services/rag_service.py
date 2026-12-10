@@ -152,6 +152,23 @@ def search_strengths(
     }
 
 
+def rank_by_definition(query_vector: np.ndarray) -> list[str]:
+    """Strength names ordered by their closest definition text (data/strength definitions only).
+
+    Labelled examples miss the right strength for about 1 in 6 sentences; the
+    definitions catch some of those. Returns [] when the store is not built.
+    """
+    try:
+        items, vectors = load_store("strength_defs")
+    except RagUnavailable:
+        return []
+    scores = vectors @ query_vector
+    best: dict[str, float] = {}
+    for item, score in zip(items, scores):
+        best[item["label"]] = max(best.get(item["label"], -1.0), float(score))
+    return sorted(best, key=lambda name: -best[name])
+
+
 def search_replies(
     query_vector: np.ndarray, strengths: list[str], *, top_k: int = 3, exclude_student: str = ""
 ) -> list[dict[str, Any]]:

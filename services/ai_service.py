@@ -645,6 +645,7 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
         embed_texts,
         format_reply_examples,
         format_strength_examples,
+        rank_by_definition,
         search_replies,
         search_strengths,
     )
@@ -652,6 +653,15 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
     query = embed_texts([message], api_key)[0]
     found = search_strengths(query, exclude_student=exclude_student)
     candidates = [item["strength_name"] for item in found["candidates"]][:RAG_MAX_CANDIDATES]
+    # Add the closest strength by definition when the examples did not already find it.
+    definition_extra: list[str] = []
+    extra_limit = _definition_candidates()
+    for name in rank_by_definition(query) if extra_limit else []:
+        if len(definition_extra) >= extra_limit:
+            break
+        if name not in candidates:
+            definition_extra.append(name)
+    candidates += definition_extra
     try:
         replies = search_replies(query, candidates, exclude_student=exclude_student)
     except Exception:  # the reply KB is optional
@@ -678,7 +688,8 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
 detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都一樣）；都不符合就回傳 []。"""
     info = {
         "allowed_strengths": candidates,
-        "candidates": found["candidates"][:RAG_MAX_CANDIDATES],
+        "candidates": found["candidates"][:RAG_MAX_CANDIDATES]
+        + [{"strength_name": name, "vote": 0, "best_score": 0, "from": "definition"} for name in definition_extra],
         "top_score": found["top_score"],
         "nearest_is_none": found["nearest_is_none"],
         "examples": [
@@ -697,6 +708,12 @@ detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都�
 
 
 RAG_MAX_CANDIDATES = 5
+# Extra candidates from the strength definitions (env RAG_DEFINITION_CANDIDATES, 0 turns it off).
+def _definition_candidates() -> int:
+    try:
+        return max(0, int(os.getenv("RAG_DEFINITION_CANDIDATES", "1")))
+    except ValueError:
+        return 1
 
 
 def _build_chat_prompt(
