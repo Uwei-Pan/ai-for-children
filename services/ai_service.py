@@ -289,15 +289,18 @@ def _analyze_diary_with_gemini(
 
     client = genai.Client(api_key=api_key)
     prompt = f"""
-你是兒童日記優勢判斷助手。請找出日記裡「孩子本人已經實際做到」的品格優勢，最多 3 項。
+你是兒童日記優勢判斷助手。請先把日記切成一件一件的事，再逐件判斷。
 只能使用以下優勢名稱：
 {"、".join(sorted(ALLOWED_STRENGTH_NAMES))}
 
 規則：
-1. 一篇日記可能有好幾件事，請每件事分開判斷；每個優勢都要對應到日記裡的一句原文。
-2. 只算孩子本人已經做到的行為。希望或打算做到、假設的事、別人做的事，都不算。
-3. 不明確就不要列；沒有就回傳空陣列，不要硬判斷。
-4. 不要因為孩子心情不好或遇到困難，就說他缺少某個優勢。
+1. events 依日記順序列出每一件事（最多 6 件），evidence 照抄日記裡描述這件事的那一句原文。
+2. 每件事的 evidence_type 只能是以下三種：
+   - "demonstrated"（做到了）：孩子本人已經實際做到的行為，填 strength_name。
+   - "intention"（萌芽）：孩子想做、希望或打算做，但還沒做（「我明天想去跟他道歉」），填那個品格的 strength_name。
+   - "none"（沒有）：別人做的事、沒做到或否定、日常記事、心情；strength_name 填空字串。
+3. 不明確就標 "none"，不要硬判斷；不要因為孩子心情不好或遇到困難，就說他缺少某個優勢。
+4. encouragement 是一句溫柔鼓勵，提到最明顯的一個「做到了」的亮點；只有萌芽時，肯定這個想法並鼓勵孩子試試看；都沒有就溫柔回應今天的內容。
 5. 只回傳 JSON，不要其他文字。
 
 日記：
@@ -305,10 +308,10 @@ def _analyze_diary_with_gemini(
 
 回傳格式：
 {{
-  "strengths": [
-    {{"strength_name": "優勢名稱", "evidence": "日記裡的那一句原文", "confidence": 0到1}}
+  "events": [
+    {{"evidence": "日記裡的那一句原文", "evidence_type": "demonstrated", "strength_name": "優勢名稱", "confidence": 0到1}}
   ],
-  "encouragement": "一句溫柔鼓勵，提到最明顯的一個亮點；沒有亮點就溫柔回應今天的內容"
+  "encouragement": "一句溫柔鼓勵"
 }}
 """
     response, used_model = _generate_gemini_content(
@@ -324,6 +327,8 @@ def _analyze_diary_with_gemini(
     )
     parsed = _parse_json(getattr(response, "text", "") or "")
     strengths = _diary_strengths_from_json(parsed, content)
+    sprouts = _diary_strengths_from_json(parsed, content, evidence_type="intention")
+    sprouts = [item for item in sprouts if item["strength_name"] not in {s["strength_name"] for s in strengths}]
     strength = strengths[0] if strengths else None
     encouragement = _safe_diary_encouragement(
         str(parsed.get("encouragement") or "").strip(),
@@ -333,6 +338,9 @@ def _analyze_diary_with_gemini(
         "reply_to_child": encouragement,
         "emotion": _guess_emotion(content),
         "detected_strengths": strengths,
+        # Sprouts (wishes not yet acted on): recorded for teachers, never scored.
+        "sprout_strengths": sprouts,
+        "diary_events": parsed.get("events") if isinstance(parsed.get("events"), list) else [],
         "should_award_tokens": True,
         "tokens_earned": 0,
         "follow_up_question": "",
@@ -349,11 +357,22 @@ def _analyze_diary_with_gemini(
     }
 
 
-def _diary_strengths_from_json(parsed: dict[str, Any], content: str) -> list[dict[str, Any]]:
-    items = parsed.get("strengths")
-    if not isinstance(items, list):
-        # Older single-strength format, e.g. from the analysis cache.
-        items = [parsed] if parsed.get("has_strength") else []
+def _diary_strengths_from_json(
+    parsed: dict[str, Any], content: str, *, evidence_type: str = "demonstrated"
+) -> list[dict[str, Any]]:
+    events = parsed.get("events")
+    if isinstance(events, list):
+        items = [
+            item for item in events
+            if isinstance(item, dict) and str(item.get("evidence_type") or "").strip().lower() == evidence_type
+        ]
+    elif evidence_type != "demonstrated":
+        items = []
+    else:
+        items = parsed.get("strengths")
+        if not isinstance(items, list):
+            # Older single-strength format, e.g. from the analysis cache.
+            items = [parsed] if parsed.get("has_strength") else []
     strengths: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):

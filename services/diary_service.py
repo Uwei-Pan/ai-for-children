@@ -6,6 +6,7 @@ from typing import Any
 from database.db_connection import execute, fetch_all, fetch_one
 from services.ai_service import analyze_diary_entry
 from services.safety_service import crisis_reply, detect_crisis, record_alert
+from services.sprout_service import record_sprouts
 from services.strength_service import save_child_strength
 from services.token_service import award_diary_tokens
 
@@ -65,6 +66,9 @@ def create_diary_entry(child_profile: dict[str, Any], content: str) -> dict[str,
             evidence_text=strength.get("evidence_text") or cleaned,
             confidence=float(strength.get("confidence") or 0.7),
         )
+
+    if result.get("sprout_strengths"):
+        record_sprouts(child_id, "diary", cleaned, result["sprout_strengths"])
 
     return {**result, "tokens_earned": tokens_earned, "token_messages": token_messages}
 
@@ -148,6 +152,7 @@ def _load_cached_diary_analysis(child_id: str, content: str) -> dict[str, Any] |
         "reply_to_child": row.get("ai_reply") or result.get("reply_to_child") or "日記已儲存，謝謝你願意記錄今天。",
         "emotion": result.get("emotion", "平穩"),
         "detected_strengths": strengths,
+        "sprout_strengths": result.get("sprout_strengths", []),
         "should_award_tokens": True,
         "tokens_earned": 0,
         "follow_up_question": "",
