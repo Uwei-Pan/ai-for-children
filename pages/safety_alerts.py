@@ -5,7 +5,7 @@ import streamlit as st
 
 from database.db_connection import DatabaseConnectionError
 from pages.todo import _get_counselor_task_review_password, _missing_review_password_message
-from services.safety_service import CATEGORY_LABELS, list_alerts, resolve_alert
+from services.safety_service import CATEGORY_LABELS, list_alerts, resolve_alert, to_taipei_time
 
 
 SOURCE_LABELS = {"chat": "聊天", "diary": "日記"}
@@ -14,7 +14,7 @@ UNLOCK_KEY = "safety_alerts_unlocked"
 
 def render() -> None:
     st.title("輔導員警示")
-    st.caption("孩子在聊天或日記中提到可能的危機時，會記錄在這裡。這一頁只給輔導老師使用。")
+    st.caption("孩子在聊天或日記中提到可能的危機時，會記錄在這裡。這一頁只給輔導老師使用。時間為台灣時間。")
 
     if not st.session_state.get(UNLOCK_KEY):
         _render_unlock()
@@ -62,7 +62,9 @@ def _render_alert(alert: dict[str, Any], *, resolvable: bool) -> None:
     name = alert.get("child_name") or alert["child_id"]
     terms = _matched_terms(alert.get("matched_terms"))
     with st.container(border=True):
-        st.markdown(f"**{name}**　·　{category}　·　{source}　·　{alert['created_at']:%Y-%m-%d %H:%M}")
+        created = to_taipei_time(alert.get("created_ts"))
+        created_text = f"{created:%Y-%m-%d %H:%M}" if created else ""
+        st.markdown(f"**{name}**　·　{category}　·　{source}　·　{created_text}")
         # st.text never renders markdown/HTML, so the child's words are shown as written.
         st.text(alert["excerpt"])
         if terms:
@@ -70,8 +72,9 @@ def _render_alert(alert: dict[str, Any], *, resolvable: bool) -> None:
         if resolvable and st.button("標記為已處理", key=f"resolve_alert_{alert['id']}"):
             resolve_alert(alert["id"])
             st.rerun()
-        if not resolvable and alert.get("resolved_at"):
-            st.caption(f"處理時間：{alert['resolved_at']:%Y-%m-%d %H:%M}")
+        resolved = to_taipei_time(alert.get("resolved_ts"))
+        if not resolvable and resolved:
+            st.caption(f"處理時間：{resolved:%Y-%m-%d %H:%M}")
 
 
 def _matched_terms(value: Any) -> list[str]:
