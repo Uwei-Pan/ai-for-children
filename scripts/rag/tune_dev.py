@@ -57,6 +57,23 @@ def build_dev_set() -> list[dict]:
     return dev
 
 
+def build_holdout_set() -> list[dict]:
+    """Fresh records (the 11th-15th per strength after the same shuffle), used once to confirm a setting."""
+    items, _ = load_store("strength_kb_real")
+    by_label = defaultdict(list)
+    for item in items:
+        if item["source"] == "counseling_record":
+            by_label[item["label"]].append(item)
+    rng = random.Random(7)
+    rows = []
+    for label, group in sorted(by_label.items()):
+        rng.shuffle(group)
+        for item in group[2 * PER_STRENGTH : 3 * PER_STRENGTH]:
+            rows.append({"id": item["id"], "text": item["text"], "expected": [label], "expected_sprout": [],
+                         "type": RECORD_TYPE, "student_id": item["student_id"], "class": "demonstrated"})
+    return rows
+
+
 def _bigrams(text: str) -> list[str]:
     chars = [c for c in text if not c.isspace()]
     return [a + b for a, b in zip(chars, chars[1:])] or chars

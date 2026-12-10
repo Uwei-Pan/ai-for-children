@@ -26,3 +26,4 @@ skills-lock.json
 # Derived from student records; never commit
 data/private/
 data/student_strength_profiles.json
+scripts/rag/checkpoints/

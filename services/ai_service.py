@@ -655,9 +655,17 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
         search_strengths,
     )
 
+    style = os.getenv("RAG_PROMPT_STYLE", "default").strip() or "default"
     query = embed_texts([message], api_key)[0]
-    found = search_strengths(query, exclude_student=exclude_student)
+    found = search_strengths(query, exclude_student=exclude_student, top_k=max(12, _example_count()))
     candidates = [item["strength_name"] for item in found["candidates"]][:RAG_MAX_CANDIDATES]
+    setfit_top: list[tuple[str, float]] = []
+    if os.getenv("RAG_CANDIDATE_SOURCE", "vector") == "setfit":
+        # Experimental: the SetFit classifier proposes the candidates instead of the similar examples.
+        from services.setfit_service import top_labels
+
+        setfit_top = top_labels(message, k=RAG_MAX_CANDIDATES + 1)
+        candidates = [name for name, _ in setfit_top if name in ALLOWED_STRENGTH_NAMES][:RAG_MAX_CANDIDATES]
     # Add the closest strength by definition when the examples did not already find it.
     definition_extra: list[str] = []
     extra_limit = _definition_candidates()
@@ -680,13 +688,20 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
             f"- {name}：{definition.get('core_definition', '')} 行為指標：{indicators}。"
             f"注意：{definition.get('not_overinterpret', '')}"
         )
+    if setfit_top:
+        guesses = "、".join(f"{name} {prob:.0%}" for name, prob in setfit_top)
+        examples_text = f"分類器的判斷（機率，「無」代表沒有品格；只是參考）：{guesses}"
+    else:
+        examples_text = (
+            "相似的已標註句子（「無」代表沒有展現品格，「萌芽」代表只是想做；只供比對判斷方式，不是這次的證據）：\n"
+            + format_strength_examples(found, limit=_example_count())
+        )
     candidate_text = "\n".join(definition_lines) or "（沒有找到相似的品格，這句話很可能沒有展現品格）"
     reference = f"""檢索到的候選優勢（由相似句子找到，只是候選；請依定義判斷，可以一個都不選）：
 {candidate_text}
 
-相似的已標註句子（「無」代表沒有展現品格，「萌芽」代表只是想做；只供比對判斷方式，不是這次的證據）：
-{format_strength_examples(found)}
-
+{_candidate_summary(found, candidates) if style in ("grouped", "teacher_grouped") else ""}{examples_text}
+{TEACHER_HINT if style in ("teacher", "teacher_grouped") else ""}
 老師在相似情境的回應方式（只學語氣和做法，不要照抄句子）：
 {format_reply_examples(replies)}
 
@@ -696,6 +711,7 @@ detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都�
         "candidates": found["candidates"][:RAG_MAX_CANDIDATES]
         + [{"strength_name": name, "vote": 0, "best_score": 0, "from": "definition"} for name in definition_extra],
         "top_score": found["top_score"],
+        "setfit": [{"label": name, "prob": round(prob, 3)} for name, prob in setfit_top],
         "nearest_is_none": found["nearest_is_none"],
         "examples": [
             {
@@ -714,6 +730,33 @@ detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都�
 
 RAG_MAX_CANDIDATES = 5
 # Extra candidates from the strength definitions (env RAG_DEFINITION_CANDIDATES, 0 turns it off).
+# Prompt options for the RAG reference, compared on the dev set (scripts/rag/evaluate.py --dataset dev).
+TEACHER_HINT = (
+    "判斷提示：上面的相似句子是老師過去實際的標註。如果孩子這次的行為和某幾句很像，"
+    "請優先採用那些句子的品格，因為老師對這類行為習慣這樣判斷；只有定義明顯不符時才改選其他候選。\n"
+)
+
+
+def _example_count() -> int:
+    try:
+        return max(1, int(os.getenv("RAG_EXAMPLE_COUNT", "6")))
+    except ValueError:
+        return 6
+
+
+def _candidate_summary(found: dict[str, Any], candidates: list[str]) -> str:
+    """One line per candidate: how many similar labelled sentences point to it."""
+    counts: dict[str, list[float]] = {}
+    for example in found["examples"]:
+        if example.get("evidence_type", "demonstrated") == "demonstrated":
+            counts.setdefault(example["label"], []).append(example["score"])
+    lines = [
+        f"- {name}：{len(counts.get(name, []))} 句相似的老師標註" + (f"（最高 {max(counts[name]):.2f}）" if counts.get(name) else "")
+        for name in candidates
+    ]
+    return "各候選有幾句相似的已標註句子（做到了）：\n" + "\n".join(lines) + "\n\n" if lines else ""
+
+
 def _fallback_score() -> float:
     """RAG_FALLBACK_SCORE: below this top similarity, use the full reference (0 = never, the default: 0.88 helped on the dev set but not on the test set)."""
     try:
