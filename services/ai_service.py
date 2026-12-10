@@ -688,11 +688,12 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
             f"- {name}：{definition.get('core_definition', '')} 行為指標：{indicators}。"
             f"注意：{definition.get('not_overinterpret', '')}"
         )
+    examples_text = ""
     if setfit_top:
         guesses = "、".join(f"{name} {prob:.0%}" for name, prob in setfit_top)
-        examples_text = f"分類器的判斷（機率，「無」代表沒有品格；只是參考）：{guesses}"
-    else:
-        examples_text = (
+        examples_text = f"分類器的判斷（機率，「無」代表沒有品格；只是參考）：{guesses}\n\n"
+    if not setfit_top or os.getenv("RAG_SETFIT_EXAMPLES", "0") == "1":
+        examples_text += (
             "相似的已標註句子（「無」代表沒有展現品格，「萌芽」代表只是想做；只供比對判斷方式，不是這次的證據）：\n"
             + format_strength_examples(found, limit=_example_count())
         )

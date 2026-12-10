@@ -58,6 +58,8 @@ VARIANTS = {
                  "style": "teacher_grouped", "examples": 12},
     "setfit_llm": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0,
                    "candidates": "setfit"},
+    "setfit_ex": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0,
+                  "candidates": "setfit", "setfit_examples": True},
 }
 VARIANT_NAMES = {
     "baseline": "現在的做法",
@@ -71,6 +73,7 @@ VARIANT_NAMES = {
     "rag_grouped": "RAG（例句依品格彙整）",
     "rag_tg12": "RAG（老師習慣＋彙整＋12 句）",
     "setfit_llm": "SetFit 找候選＋LLM 判斷",
+    "setfit_ex": "SetFit 找候選＋相似例句＋LLM 判斷",
 }
 RECORD_TYPE = "輔導紀錄改寫"
 
@@ -124,6 +127,7 @@ def _use_variant(name: str) -> str:
     os.environ["RAG_FALLBACK_SCORE"] = str(config.get("fallback", 0))
     os.environ["RAG_PROMPT_STYLE"] = config.get("style", "default")
     os.environ["RAG_CANDIDATE_SOURCE"] = config.get("candidates", "vector")
+    os.environ["RAG_SETFIT_EXAMPLES"] = "1" if config.get("setfit_examples") else "0"
     os.environ.setdefault("SETFIT_PREDICTIONS", str(RAG_DATA_DIR / "setfit_predictions.json"))
     os.environ["RAG_EXAMPLE_COUNT"] = str(config.get("examples", 6))
     return config["mode"]

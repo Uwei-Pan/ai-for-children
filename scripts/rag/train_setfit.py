@@ -21,6 +21,7 @@ import argparse
 import json
 import random
 import time
+from pathlib import Path
 from collections import Counter, defaultdict
 
 from common import RAG_DATA_DIR
@@ -59,12 +60,12 @@ def _training_rows(items: list[dict], banned_students: set[str], banned_texts: s
     return kept
 
 
-def train(rows: list[dict]):
+def train(rows: list[dict], base: str = BASE_MODEL):
     from datasets import Dataset
     from setfit import SetFitModel, Trainer, TrainingArguments
 
     labels = sorted({r["label"] for r in rows})
-    model = SetFitModel.from_pretrained(BASE_MODEL, labels=labels)
+    model = SetFitModel.from_pretrained(base, labels=labels)
     args = TrainingArguments(batch_size=32, num_epochs=1, max_steps=800, seed=7, show_progress_bar=False)
     trainer = Trainer(model=model, args=args, train_dataset=Dataset.from_list(rows))
     trainer.train()
@@ -84,6 +85,8 @@ def top_labels(model, texts: list[str], k: int = 5) -> list[list[tuple[str, floa
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true", help="train one model on everything (for the app)")
+    parser.add_argument("--base", default=BASE_MODEL, help="sentence-transformers base model")
+    parser.add_argument("--out", default=str(PREDICTIONS))
     args = parser.parse_args()
     items, _ = load_store("strength_kb")
     eval_rows = build_test_set() + build_dev_set() + build_holdout_set()
@@ -92,7 +95,7 @@ def main() -> None:
     if args.full:
         rows = _training_rows(items, set(), set(), seed=7)
         print(f"訓練 {len(rows)} 句（全部資料）")
-        model = train(rows)
+        model = train(rows, args.base)
         model.save_pretrained(str(FULL_MODEL_DIR))
         print("模型存到", FULL_MODEL_DIR)
         return
@@ -105,13 +108,13 @@ def main() -> None:
         rows = _training_rows(items, fold, eval_texts, seed=n)
         started = time.time()
         print(f"第 {n + 1} 組：排除 {len(fold)} 位學生，訓練 {len(rows)} 句，{len(Counter(r['label'] for r in rows))} 類", flush=True)
-        model = train(rows)
+        model = train(rows, args.base)
         targets = [r for r in eval_rows if r.get("student_id") in fold or (n == 0 and not r.get("student_id"))]
         texts = sorted({r["text"] for r in targets})
         for text, top in zip(texts, top_labels(model, texts)):
             predictions[text] = top
         print(f"  完成，{time.time() - started:.0f} 秒，預測 {len(texts)} 句", flush=True)
-    PREDICTIONS.write_text(json.dumps(predictions, ensure_ascii=False, indent=1), encoding="utf-8")
+    Path(args.out).write_text(json.dumps(predictions, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # Quick, LLM-free check: is SetFit's best guess the teacher's label?
     for name, rows in (("測試集", build_test_set()), ("開發集", build_dev_set()), ("保留集", build_holdout_set())):
