@@ -578,6 +578,11 @@ def _analyze_with_gemini(
     rag_info: dict[str, Any] = {}
     if mode == "rag":
         reference, rag_info = _build_rag_reference(message, api_key, exclude_student=exclude_student)
+        # Low confidence: the closest example is far away, so fall back to all 24 definitions.
+        fallback_below = _fallback_score()
+        if fallback_below and rag_info.get("top_score", 1.0) < fallback_below:
+            reference = _build_full_reference()
+            rag_info = {**rag_info, "allowed_strengths": [], "fallback": True}
     else:
         reference = _build_full_reference()
     retrieval_ms = int((time.perf_counter() - started) * 1000)
@@ -709,11 +714,19 @@ detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都�
 
 RAG_MAX_CANDIDATES = 5
 # Extra candidates from the strength definitions (env RAG_DEFINITION_CANDIDATES, 0 turns it off).
+def _fallback_score() -> float:
+    """RAG_FALLBACK_SCORE: below this top similarity, use the full reference (0 = never, the default: 0.88 helped on the dev set but not on the test set)."""
+    try:
+        return float(os.getenv("RAG_FALLBACK_SCORE", "0") or 0)
+    except ValueError:
+        return 0.0
+
+
 def _definition_candidates() -> int:
     try:
-        return max(0, int(os.getenv("RAG_DEFINITION_CANDIDATES", "1")))
+        return max(0, int(os.getenv("RAG_DEFINITION_CANDIDATES", "0")))
     except ValueError:
-        return 1
+        return 0
 
 
 def _build_chat_prompt(

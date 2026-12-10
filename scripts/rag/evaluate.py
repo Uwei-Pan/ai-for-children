@@ -44,12 +44,18 @@ VARIANTS = {
     "rag_real": {"mode": "rag", "strength_store": "strength_kb_real", "reply_store": "reply_kb_real", "definitions": 0},
     "rag": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0},
     "rag_def": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 1},
+    "rag_def_fb": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 1,
+                   "fallback": 0.86},
+    "rag_def_fb88": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 1,
+                     "fallback": 0.88},
 }
 VARIANT_NAMES = {
     "baseline": "現在的做法",
     "rag_real": "RAG（只用真實資料）",
     "rag": "RAG（真實＋生成資料）",
     "rag_def": "RAG（真實＋生成＋定義候選）",
+    "rag_def_fb": "RAG（定義候選＋低信心退回 0.86）",
+    "rag_def_fb88": "RAG（定義候選＋低信心退回 0.88）",
 }
 RECORD_TYPE = "輔導紀錄改寫"
 
@@ -100,6 +106,7 @@ def _use_variant(name: str) -> str:
     os.environ[STRENGTH_STORE_ENV] = config["strength_store"]
     os.environ[REPLY_STORE_ENV] = config["reply_store"]
     os.environ["RAG_DEFINITION_CANDIDATES"] = str(config["definitions"])
+    os.environ["RAG_FALLBACK_SCORE"] = str(config.get("fallback", 0))
     return config["mode"]
 
 
@@ -378,10 +385,16 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--repeat", type=int, default=3, help="重複跑幾次取平均（LLM 每次結果不同）")
     parser.add_argument("--variants", default="baseline,rag_real,rag")
+    parser.add_argument("--dataset", choices=["test", "dev"], default="test", help="dev = 調參數用的開發集")
     args = parser.parse_args()
-    tests = build_test_set()
+    if args.dataset == "dev":
+        from tune_dev import build_dev_set
+
+        tests = build_dev_set()
+    else:
+        tests = build_test_set()
     print(f"測試題 {len(tests)} 題：", dict(Counter(t["class"] for t in tests)))
-    sweep = retrieval_sweep(tests)
+    sweep = retrieval_sweep(tests) if args.retrieval or args.dataset == "test" else None
     if args.retrieval:
         return
     api_key = require_api_key()

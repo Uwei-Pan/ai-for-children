@@ -346,6 +346,8 @@ Chat can run in two modes, switchable in the chat page's "研究模式（POC 展
 python scripts/rag/build_all.py      # build the knowledge bases (needs GEMINI_API_KEY)
 python scripts/rag/evaluate.py       # baseline vs RAG (real data) vs RAG (real + generated), 3 runs each
 python scripts/rag/evaluate.py --retrieval   # retrieval-only k / threshold sweep, no LLM calls
+python scripts/rag/tune_dev.py       # compare retrieval methods on the development set
+python scripts/rag/evaluate.py --dataset dev --variants rag,rag_def_fb88   # LLM comparison on the development set
 python scripts/check_offline.py      # crisis detection and security checks, no API or database
 ```
 
@@ -358,7 +360,9 @@ python scripts/check_offline.py      # crisis detection and security checks, no 
 | `strength_kb_real` / `reply_kb_real` | teacher-labelled records rewritten into child voice + hand-written seeds |
 | `strength_kb` / `reply_kb` (used by the app) | the above + Gemini-generated sentences and replies, every row marked `source: "ai_generated_unreviewed"` |
 
-Generated rows are never used in the evaluation set. Paraphrases list the students whose sentences inspired them (`derived_from_students`), so leave-one-student-out evaluation skips them too. Switch stores with `RAG_STRENGTH_STORE` / `RAG_REPLY_STORE`. Every chat call's real token counts and latency are stored in the `ai_call_logs` table.
+Generated rows are never used in the evaluation set. Paraphrases list the students whose sentences inspired them (`derived_from_students`), so leave-one-student-out evaluation skips them too. Switch stores with `RAG_STRENGTH_STORE` / `RAG_REPLY_STORE`.
+
+**Retrieval settings tried (off by default).** Two options were tuned on a separate development set (`scripts/rag/tune_dev.py`): adding the closest strength by definition as an extra candidate (`RAG_DEFINITION_CANDIDATES=1`) and falling back to all 24 definitions when the closest example is not very similar (`RAG_FALLBACK_SCORE=0.88`). They raised accuracy on the development set but not on the test set, and cost about 26% more input tokens, so the app keeps the simpler setting. Details: `docs/rag_tuning.md`, `docs/rag_eval_final.md`. Every chat call's real token counts and latency are stored in the `ai_call_logs` table.
 
 ## Security and Production Considerations
 

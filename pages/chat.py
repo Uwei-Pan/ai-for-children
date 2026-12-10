@@ -715,12 +715,27 @@ def _render_research_panel() -> None:
                 st.warning("RAG 無法使用，已改用現在的做法：" + debug["rag_error"])
             rag = debug.get("rag") or {}
             if rag:
-                st.caption(
-                    "候選品格："
-                    + ("、".join(f"{c['strength_name']}（{c['best_score']:.2f}）" for c in rag.get("candidates", [])) or "無")
-                )
+                if rag.get("fallback"):
+                    st.info(f"最相似的例句只有 {rag.get('top_score', 0):.2f}（低於 0.88），這次退回放入全部 24 項定義。")
+
+                def _candidate_label(c):
+                    if c.get("from") == "definition":
+                        return f"{c['strength_name']}（定義）"
+                    return f"{c['strength_name']}（{c['best_score']:.2f}）"
+
+                st.caption("候選品格：" + ("、".join(_candidate_label(c) for c in rag.get("candidates", [])) or "無"))
+                kind_labels = {"demonstrated": "做到了", "intention": "萌芽", "none": "沒有"}
                 st.dataframe(
-                    [{"相似句子": e["text"], "標籤": e["label"], "相似度": e["score"]} for e in rag.get("examples", [])],
+                    [
+                        {
+                            "相似句子": e["text"],
+                            "標籤": e["label"],
+                            "類型": kind_labels.get(e.get("evidence_type", ""), ""),
+                            "來源": "AI 生成" if e.get("source") == "ai_generated_unreviewed" else "真實資料",
+                            "相似度": e["score"],
+                        }
+                        for e in rag.get("examples", [])
+                    ],
                     hide_index=True,
                     width="stretch",
                 )
