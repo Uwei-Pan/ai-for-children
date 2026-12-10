@@ -15,3 +15,4 @@
 | `rag_eval_all_records.md` | 全部 1,233 句老師標註紀錄 | 現在的做法 vs RAG（大樣本） |
 | `rag_eval_group_a*.md` | A 組學生（629 句） | 五種設定、SetFit |
 | `rag_eval_group_b.md` | B 組學生（604 句） | A 組最佳設定的確認 |
+| `rag_eval_group_a_bal.md`、`rag_eval_group_b_bal.md` | A、B 組 | 品格平衡投票 |

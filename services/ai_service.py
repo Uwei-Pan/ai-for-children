@@ -657,7 +657,8 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
 
     style = os.getenv("RAG_PROMPT_STYLE", "default").strip() or "default"
     query = embed_texts([message], api_key)[0]
-    found = search_strengths(query, exclude_student=exclude_student, top_k=max(12, _example_count()))
+    top_k = int(os.getenv("RAG_TOP_K", "12") or 12)
+    found = search_strengths(query, exclude_student=exclude_student, top_k=max(top_k, _example_count()))
     candidates = [item["strength_name"] for item in found["candidates"]][:RAG_MAX_CANDIDATES]
     setfit_top: list[tuple[str, float]] = []
     if os.getenv("RAG_CANDIDATE_SOURCE", "vector") == "setfit":

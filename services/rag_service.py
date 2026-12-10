@@ -138,9 +138,10 @@ def search_strengths(
         label = match["label"]
         votes[label] += match["score"]
         best[label] = max(best.get(label, 0.0), match["score"])
+    weight = _label_weights(store or strength_store_name()) if os.getenv("RAG_VOTE", "sum") == "balanced" else {}
     candidates = [
         {"strength_name": label, "vote": round(vote, 3), "best_score": round(best[label], 3)}
-        for label, vote in sorted(votes.items(), key=lambda pair: -pair[1])
+        for label, vote in sorted(votes.items(), key=lambda pair: -pair[1] * weight.get(pair[0], 1.0))
         if label != NO_STRENGTH and best[label] >= min_score
     ]
     top_score = matches[0]["score"] if matches else 0.0
@@ -150,6 +151,18 @@ def search_strengths(
         "top_score": round(top_score, 3),
         "nearest_is_none": bool(matches) and matches[0]["label"] == NO_STRENGTH,
     }
+
+
+@lru_cache(maxsize=8)
+def _label_weights(store: str) -> dict[str, float]:
+    """Class-balanced voting (RAG_VOTE=balanced): divide votes by sqrt(examples per strength),
+    so frequent strengths such as 勤奮 do not crowd rare ones out of the candidates."""
+    items, _ = load_store(store)
+    counts: dict[str, int] = defaultdict(int)
+    for item in items:
+        if item.get("evidence_type", "demonstrated") == "demonstrated":
+            counts[item["label"]] += 1
+    return {label: 1 / n**0.5 for label, n in counts.items() if n}
 
 
 def rank_by_definition(query_vector: np.ndarray) -> list[str]:
