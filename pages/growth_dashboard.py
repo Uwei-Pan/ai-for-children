@@ -19,7 +19,9 @@ from services.child_service import get_child
 from services.growth_dashboard_service import build_growth_dashboard
 from services.diary_service import list_diary_events
 from services.safety_service import to_taipei_time
+from services.feedback_service import NO_STRENGTH, list_recent_detections, save_feedback
 from services.sprout_service import list_sprouts
+from services.strength_service import get_all_strengths
 
 
 SOURCE_LABELS = {
@@ -379,6 +381,7 @@ def _render_teacher_sprouts(child_id: str, dashboard: dict[str, Any]) -> None:
         _render_sprout_cards(dashboard, sprouts)
         _render_sprout_table(sprouts)
         _render_diary_events(child_id)
+        _render_feedback(child_id)
 
 
 def _render_sprout_cards(dashboard: dict[str, Any], sprouts: list[dict[str, Any]]) -> None:
@@ -458,3 +461,49 @@ def _render_diary_events(child_id: str) -> None:
         rows.append({"日期": created.strftime("%Y-%m-%d") if created else "", "事件（日記原句）": event["evidence"], "判斷": label})
     # Plain-text table: the child's words are never rendered as Markdown or HTML.
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
+def _render_feedback(child_id: str) -> None:
+    """Teachers confirm or correct the AI's recorded strengths (multi-label, or 「無」)."""
+    st.markdown("**老師回饋：確認 AI 的品格判斷**")
+    st.caption(
+        "可以多選，覺得孩子沒有展現品格就選「無」。回饋不會改變已經給的代幣和分數，"
+        "只用來檢查 AI 準不準，以及改進 RAG 的例句資料庫。"
+        "勾選「可加入資料庫」前，請確認這句話沒有姓名或其他能認出孩子的資訊。"
+    )
+    try:
+        detections = list_recent_detections(child_id)
+    except DatabaseConnectionError as exc:
+        st.error(str(exc))
+        return
+    if not detections:
+        st.info("還沒有品格紀錄。")
+        return
+    options = [item["name_zh"] for item in get_all_strengths()] + [NO_STRENGTH]
+    pending = [d for d in detections if d["teacher_labels"] is None]
+    reviewed = [d for d in detections if d["teacher_labels"] is not None]
+    st.caption(f"最近 {len(detections)} 筆：待確認 {len(pending)} 筆，已確認 {len(reviewed)} 筆。")
+    for item in pending[:8] + reviewed:
+        done = item["teacher_labels"] is not None
+        title = f"{'✅' if done else '🟡'} {item['created_at']:%m/%d}　AI 判斷：{item['ai_label']}　「{item['text'][:24]}」"
+        with st.expander(title):
+            with st.form(f"feedback_{item['id']}", border=False):
+                st.write(f"孩子說的話：{item['text']}")
+                labels = st.multiselect(
+                    "老師認為的品格",
+                    options,
+                    default=item["teacher_labels"] or [item["ai_label"]],
+                    key=f"feedback_labels_{item['id']}",
+                )
+                shareable = st.checkbox(
+                    "這句話沒有可辨識身分的資訊，可加入 RAG 資料庫",
+                    value=item["shareable"],
+                    key=f"feedback_share_{item['id']}",
+                )
+                if st.form_submit_button("儲存回饋"):
+                    try:
+                        save_feedback(child_id, item, labels, shareable)
+                    except DatabaseConnectionError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success("已儲存。")

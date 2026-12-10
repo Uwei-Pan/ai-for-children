@@ -4,8 +4,10 @@
 2. AI-generated extra sentences and replies (cached in augment.json)
 3. strength_kb / reply_kb = real + generated (what the app uses by default)
 4. strength_defs from the 24 strength definitions (extra candidate signal)
+5. teacher-confirmed sentences marked shareable (add_teacher_feedback.py)
 """
 
+import add_teacher_feedback
 import build_augment
 import build_definition_kb
 import build_reply_kb
@@ -18,3 +20,4 @@ if __name__ == "__main__":
     build_augment.main()
     merge_augment.main()
     build_definition_kb.main()
+    add_teacher_feedback.main()
