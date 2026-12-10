@@ -74,6 +74,17 @@ def build_holdout_set() -> list[dict]:
     return rows
 
 
+def build_all_records() -> list[dict]:
+    """Every teacher-labelled record (leave-one-student-out), for a large-sample final comparison only."""
+    items, _ = load_store("strength_kb_real")
+    return [
+        {"id": it["id"], "text": it["text"], "expected": [it["label"]], "expected_sprout": [],
+         "type": RECORD_TYPE, "student_id": it["student_id"], "class": "demonstrated"}
+        for it in items
+        if it["source"] == "counseling_record"
+    ]
+
+
 def _bigrams(text: str) -> list[str]:
     chars = [c for c in text if not c.isspace()]
     return [a + b for a, b in zip(chars, chars[1:])] or chars
