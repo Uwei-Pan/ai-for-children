@@ -6,7 +6,7 @@ the better fit (or both / neither). For "no strength" answers it is asked
 whether the sentence shows the teacher's strength at all. An LLM judge is itself
 imperfect, so the counts are indicative only.
 
-    python scripts/rag/review_errors.py [eval_results_*.json] [variant]
+    python scripts/rag/review_errors.py [eval_results_*.json] [variant] [tag]
 
 Aggregate counts go to docs/rag_error_review_<variant>.md (no sentences). Per-item
 verdicts stay in data/private/rag/error_review_<variant>.json because the sentences
@@ -76,12 +76,13 @@ B. {_definition(options[1])}
 def main() -> None:
     path = sys.argv[1] if len(sys.argv) > 1 else sorted(glob.glob(str(RAG_DATA_DIR / "eval_results_*.json")))[-1]
     variant = sys.argv[2] if len(sys.argv) > 2 else "rag"
+    tag = f"_{sys.argv[3]}" if len(sys.argv) > 3 else ""  # e.g. "all" for the all-records run
     runs = json.loads(open(path, encoding="utf-8").read())["runs"]
     rows = runs[0]["results"][variant]
     records = [r for r in rows if r["type"] == RECORD_TYPE and "error" not in r]
     misses = [r for r in records if not (set(r["predicted"]) & set(r["expected"]))]
-    verdicts = parallel_map(judge, misses, workers=6)
-    write_json(RAG_DATA_DIR / f"error_review_{variant}.json", verdicts)
+    verdicts = parallel_map(judge, misses, workers=12)
+    write_json(RAG_DATA_DIR / f"error_review_{variant}{tag}.json", verdicts)
 
     counts = Counter(v["verdict"] for v in verdicts)
     by_kind = Counter(("判成其他品格" if v["predicted"] else "判成沒有品格", v["verdict"]) for v in verdicts)
@@ -113,7 +114,8 @@ def main() -> None:
         f"只算和老師標註完全相同：命中率 {strict:.1%}。把評審認為「模型較合適」或「兩者都合理」的也算對：{lenient:.1%}。",
         "",
     ]
-    (PROJECT_ROOT / "docs" / f"rag_error_review_{variant}.md").write_text("\n".join(lines), encoding="utf-8")
+    out_dir = PROJECT_ROOT / "docs" / ("experiments" if tag else "")
+    (out_dir / f"rag_error_review_{variant}{tag}.md").write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
 
 
