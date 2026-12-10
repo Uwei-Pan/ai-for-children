@@ -7,12 +7,15 @@ from typing import Any
 from dotenv import load_dotenv
 
 from services.strength_service import (
+    build_strength_prompt_context,
     detect_strengths_rule_based,
     get_strength_definition_by_name,
     normalize_strength_name,
 )
 from services.student_profile_service import (
+    get_ai_case_context,
     get_random_strength_case,
+    get_student_profile,
 )
 
 
@@ -500,6 +503,11 @@ def _analyze_with_gemini(
 - 名字：{child_profile.get("name", "孩子")}
 - 已知優勢：{", ".join(sorted(set(strengths))) if strengths else "尚未提供"}
 
+{build_strength_prompt_context()}
+
+可引用的過去匿名案例（輔導老師過去的觀察；「你」指這位孩子，「同學」指其他人）：
+{_build_case_context(child_profile)}
+
 孩子訊息：
 {message}
 
@@ -516,7 +524,8 @@ def _analyze_with_gemini(
       "confidence": 0.0
     }}
   ],
-  "follow_up_question": "一個簡單追問"
+  "follow_up_question": "一個簡單追問",
+  "safety_concern": false
 }}
 
 規則：
@@ -542,7 +551,11 @@ def _analyze_with_gemini(
 - detected_strengths 最多 1 個，沒有明確證據就回傳 []。
 - 如果要提到過去案例，只能使用「可引用的過去匿名案例」中明確存在的內容。
 - 如果案例清單沒有相關內容，不可以編造過去事件，只能用一般鼓勵語氣。
+- 只有當孩子這次說的事情和某個過去案例的優勢明顯相關時，才引用 1 個案例，並用孩子聽得懂的話簡短說，例如「我記得你之前…」；不要每次都引用。
+- 引用案例時不要照抄老師的評語或分析用語，也不要提到其他同學、老師或家人的細節。
+- 判斷優勢時以上方「24 個成長亮點觀察參考」的定義和「注意」為準。
 - 如果孩子提到危險、自傷、想傷害自己、被傷害、被威脅或嚴重情緒困擾，要先溫柔接住，並明確建議孩子立刻找可信任的大人、老師、輔導老師或家人協助；不要只用一般鼓勵帶過。
+- 只要孩子的訊息可能涉及自傷、輕生、被打、被虐待、被性騷擾、被威脅、被霸凌或嚴重情緒困擾（即使說得很含糊），safety_concern 就設為 true，detected_strengths 回傳 []；其他情況設為 false。
 """
     response, used_model = _generate_gemini_content(
         client,
@@ -562,6 +575,19 @@ def _analyze_with_gemini(
     result["model"] = used_model
     result["estimated_tokens_used"] = _estimate_text_tokens(prompt) + _estimate_text_tokens(raw_text)
     return result
+
+
+def _build_case_context(child_profile: dict[str, Any]) -> str:
+    """Past counseling cases for this child, rewritten so they read as being about "你"."""
+    child_id = child_profile.get("child_id") or child_profile.get("id") or ""
+    context = get_ai_case_context(child_id) if child_id else "沒有可引用的過去案例。"
+    profile = get_student_profile(child_id) if child_id else None
+    own_code = f"{profile.get('student_id')}生" if profile and profile.get("student_id") else None
+    if own_code:
+        context = re.sub(rf"\s*{re.escape(own_code)}\s*", "你", context)
+    # Other students' codes and placeholder names must not reach the child.
+    context = re.sub(r"\s*(?:[A-Z]生|某生)\s*", "同學", context)
+    return context
 
 
 def _generate_gemini_content(client: Any, *, contents: str, config: Any, max_retries: int = 1):
@@ -777,6 +803,7 @@ def _normalize_result(result: dict[str, Any], message: str) -> dict[str, Any]:
     normalized["reply_to_child"] = str(normalized.get("reply_to_child") or DEFAULT_RESULT["reply_to_child"])
     normalized["emotion"] = str(normalized.get("emotion") or _guess_emotion(message))
     normalized["follow_up_question"] = str(normalized.get("follow_up_question") or "")
+    normalized["safety_concern"] = str(normalized.get("safety_concern")).strip().lower() == "true"
     return normalized
 
 

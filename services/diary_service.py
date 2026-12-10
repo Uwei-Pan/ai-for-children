@@ -5,6 +5,7 @@ from typing import Any
 
 from database.db_connection import execute, fetch_all, fetch_one
 from services.ai_service import analyze_diary_entry
+from services.safety_service import crisis_reply, detect_crisis, record_alert
 from services.strength_service import save_child_strength
 from services.token_service import award_diary_tokens
 
@@ -17,15 +18,27 @@ DIARY_CACHE_MODE = "cached"
 def create_diary_entry(child_profile: dict[str, Any], content: str) -> dict[str, Any]:
     child_id = child_profile["child_id"]
     cleaned = content.strip()
-    result = _load_cached_diary_analysis(child_id, cleaned)
-    if result is None:
-        result = analyze_diary_entry(child_profile, cleaned)
-        _save_diary_analysis_cache(child_id, cleaned, result)
+    # Crisis entries are still saved, but skip AI analysis and rewards, and alert counselors.
+    crisis = detect_crisis(cleaned)
+    if crisis:
+        record_alert(child_id, "diary", crisis["category"], cleaned, crisis["matched_terms"])
+        result = {
+            "reply_to_child": crisis_reply(crisis["category"]),
+            "detected_strengths": [],
+            "mode": "safety",
+            "error": "",
+        }
+        tokens_earned, token_messages = 0, []
+    else:
+        result = _load_cached_diary_analysis(child_id, cleaned)
+        if result is None:
+            result = analyze_diary_entry(child_profile, cleaned)
+            _save_diary_analysis_cache(child_id, cleaned, result)
 
-    tokens_earned, token_messages = _calculate_diary_tokens(
-        cleaned,
-        has_confirmed_strength=bool(result["detected_strengths"]),
-    )
+        tokens_earned, token_messages = _calculate_diary_tokens(
+            cleaned,
+            has_confirmed_strength=bool(result["detected_strengths"]),
+        )
     if tokens_earned:
         award_diary_tokens(child_id, tokens_earned)
 

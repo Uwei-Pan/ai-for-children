@@ -1,6 +1,17 @@
 import streamlit as st
 
-from pages import character, chat, dashboard, diary, growth_dashboard, login, shop, snake_game, todo
+from pages import (
+    character,
+    chat,
+    dashboard,
+    diary,
+    growth_dashboard,
+    login,
+    safety_alerts,
+    shop,
+    snake_game,
+    todo,
+)
 
 
 PAGES = {
@@ -12,6 +23,7 @@ PAGES = {
     "diary": diary.render,
     "todo": todo.render,
     "shop": shop.render,
+    "safety_alerts": safety_alerts.render,
 }
 
 PAGE_LABELS = {
@@ -23,6 +35,7 @@ PAGE_LABELS = {
     "diary": "心情日記",
     "todo": "任務小清單",
     "shop": "服裝商店",
+    "safety_alerts": "輔導員警示",
 }
 
 PAGE_ICONS = {
@@ -34,6 +47,7 @@ PAGE_ICONS = {
     "diary": ":material/edit_note:",
     "todo": ":material/checklist:",
     "shop": ":material/storefront:",
+    "safety_alerts": ":material/health_and_safety:",
 }
 
 
@@ -77,6 +91,7 @@ def main() -> None:
                 "active_chat_session",
                 "chat_confirm_close",
                 "chat_notice",
+                "safety_alerts_unlocked",
             ]:
                 st.session_state.pop(key, None)
             st.rerun()

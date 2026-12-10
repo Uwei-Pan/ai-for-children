@@ -18,6 +18,7 @@ from services.chat_usage_service import (
     record_chat_ai_usage,
 )
 from services.child_service import get_child
+from services.safety_service import AI_FLAGGED, crisis_reply, detect_crisis, record_alert
 from services.strength_service import save_chat_log, save_child_strength
 from services.token_service import award_chat_tokens
 
@@ -204,6 +205,13 @@ def _submit_message(
         _render_bubble("user", "你", cleaned)
         _render_thinking_bubble()
 
+    # Crisis messages get a fixed reply and a counselor alert, before any AI call or usage limit.
+    crisis = detect_crisis(cleaned)
+    if crisis:
+        loading_slot.empty()
+        _append_crisis_reply(child, session, cleaned, crisis["category"], crisis["matched_terms"], is_suggestion)
+        return True
+
     if not allowed:
         loading_slot.empty()
         assistant_reply = chat_limit_reply(child.get("name", "孩子"))
@@ -237,6 +245,11 @@ def _submit_message(
             record_chat_ai_usage(child["child_id"], tokens_used)
         except DatabaseConnectionError:
             st.warning("小幫手疲勞度暫時無法更新，但這次回覆已完成。")
+
+    if result.get("safety_concern"):
+        loading_slot.empty()
+        _append_crisis_reply(child, session, cleaned, AI_FLAGGED, [], is_suggestion, ai_reply=result["reply_to_child"])
+        return True
 
     if is_suggestion:
         token_events = []
@@ -295,6 +308,50 @@ def _submit_message(
             "text": "Gemini 暫時連不上，現在使用 mock 練習回覆。",
         }
     return True
+
+
+def _append_crisis_reply(
+    child: dict[str, Any],
+    session: dict[str, Any],
+    cleaned: str,
+    category: str,
+    matched_terms: list[str],
+    is_suggestion: bool,
+    *,
+    ai_reply: str = "",
+) -> None:
+    """Reply with fixed help resources, award nothing, and alert counselors."""
+    try:
+        record_alert(child["child_id"], "chat", category, cleaned, matched_terms)
+    except DatabaseConnectionError:
+        # The child must still get the help message even if the alert cannot be stored.
+        st.session_state["chat_notice"] = {
+            "type": "warning",
+            "text": "警示暫時無法記錄，請直接告訴老師或輔導老師。",
+        }
+    else:
+        st.session_state["chat_notice"] = {
+            "type": "info",
+            "text": "小幫手已經請輔導老師來關心你。",
+        }
+    reply = crisis_reply(category)
+    if ai_reply:
+        reply = f"{ai_reply}\n\n{reply}"
+    session["messages"].append(
+        {
+            "role": "assistant",
+            "content": reply,
+            "created_at": _now_iso(),
+            "emotion": "需要關心",
+            "detected_strengths": [],
+            "tokens_earned": 0,
+            "follow_up_question": "",
+            "mode": "safety",
+            "error": "",
+            "source": "suggestion" if is_suggestion else "typed",
+        }
+    )
+    st.session_state["active_chat_session"] = session
 
 
 def _render_chat_ai_usage(child_id: str) -> None:

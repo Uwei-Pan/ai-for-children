@@ -62,7 +62,10 @@ def render() -> None:
                     st.caption("這篇日記已用先前的分析結果，不重複呼叫 AI。")
                 elif result.get("error"):
                     st.info("日記已儲存，AI 小幫手晚點再來幫你整理。")
-                st.markdown(f"**小幫手：** {result['reply_to_child']}")
+                if result.get("mode") == "safety":
+                    st.warning(f"**小幫手：** {result['reply_to_child']}", icon=":material/support:")
+                else:
+                    st.markdown(f"**小幫手：** {result['reply_to_child']}")
                 if result["detected_strengths"]:
                     st.write("這篇日記裡有一些亮點：")
                     _render_strength_chips(result["detected_strengths"])

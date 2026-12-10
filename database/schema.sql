@@ -185,3 +185,16 @@ CREATE TABLE IF NOT EXISTS diary_analysis_cache (
     UNIQUE KEY uq_diary_analysis_cache_child_hash (child_id, content_hash),
     INDEX idx_diary_analysis_cache_child_created (child_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS safety_alerts (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    child_id VARCHAR(64) NOT NULL,
+    source_type VARCHAR(32) NOT NULL,
+    category VARCHAR(32) NOT NULL,
+    matched_terms JSON NULL,
+    excerpt TEXT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'open',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    resolved_at TIMESTAMP NULL,
+    INDEX idx_safety_alerts_status_created (status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
