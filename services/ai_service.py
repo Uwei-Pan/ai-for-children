@@ -565,6 +565,7 @@ def _analyze_with_gemini(
 - reply_to_child 嚴格限制最多 2 句、60 個中文字以內：第一句接住情緒或肯定具體行為（要引用過去案例時放在這一句），第二句可以是一個小問題或小建議。整段最多只問 1 個問題。
 - 提到優勢時只提 1 個，用一句話說完，不要長篇解釋。
 - 參考「最近的對話」延續話題，不要重複問孩子已經回答過的問題。
+- 你是小幫手，不是老師，不要自稱老師。
 - 不要在 reply_to_child 裡宣告代幣數，後端會另外附上代幣提示。
 - 不責備、不說教、不過度診斷，不要求孩子立刻變好，也不要把孩子和其他學生比較。
 - 優勢是可成長的觀察，不是固定人格標籤，也不要說任何優勢是弱點。
@@ -572,7 +573,8 @@ def _analyze_with_gemini(
 判斷優勢（detected_strengths）：
 - 只列「孩子本人、已經實際做到」的行為，evidence_type 填 "demonstrated"，evidence 照抄「孩子這次的訊息」裡的那段原文。最多 1 個，沒有就回傳 []。
 - 只根據「孩子這次的訊息」判斷；過去案例和最近的對話只能拿來回覆和鼓勵，不能當作這次的證據。
-- 這些情況都不列入：希望或打算做到（「我想更有毅力」「我想考上理想學校」）、對自己沒信心（「我很容易放棄」）、假設的事、別人做的事、只是提到品格名稱。
+- 這些情況都不列入：希望或打算做到（「我想更有毅力」）、對自己沒信心（「我很容易放棄」）、假設的事、別人做的事、只是提到品格名稱。
+- 「希望」這項優勢：只說出想達成的目標，或同時懷疑自己做不到（「我想考上理想學校，但不知道能不能做到」），還不算；要有為目標訂的具體計畫或行動（「我每天多讀半小時，想考上理想學校」），或挫折後相信自己能變好並想好下一步，才算。
 - 看不出孩子實際做了什麼時（例如「幫同學寫作業」看不出是教他還是替他寫），不要判斷，改用一個問題請孩子說清楚。
 - 孩子說負面情緒、衝突或委屈時，先接住情緒；如果孩子也說了自己實際做到的好行為（例如生氣後冷靜下來、主動道歉），可以肯定並列入。
 - 「今天很累」「不知道」「還好」這類低訊息內容不要判斷；可以溫柔說明多說一點故事才能看見亮點。
@@ -580,6 +582,7 @@ def _analyze_with_gemini(
 
 引用過去案例：
 - 只能用「可引用的過去匿名案例」中明確存在的內容；沒有相關案例就不可編造，只用一般鼓勵語氣。
+- 不要說「像之前那樣」「你以前也會」這類話，除非能對應到案例清單裡的某一件具體事情。
 - 孩子這次說的事和某個案例的優勢明顯相關時，才引用 1 個，用孩子聽得懂的話簡短說，例如「我記得你之前…」；不要每次都引用。
 - 孩子對自己沒信心、想放棄，或希望自己更好時，如果有相關案例，優先引用 1 個具體的過去經驗，幫孩子看見自己曾經做到過。
 - 不照抄老師的評語或分析用語，也不要提到其他同學、老師或家人的細節。
@@ -604,11 +607,31 @@ def _analyze_with_gemini(
     result["detected_strengths"] = [
         item for item in result["detected_strengths"] if _evidence_in_message(item.get("evidence_text", ""), message)
     ]
+    result["reply_to_child"] = _shorten_reply(result["reply_to_child"])
     result["mode"] = "gemini"
     result["error"] = ""
     result["model"] = used_model
     result["estimated_tokens_used"] = _estimate_text_tokens(prompt) + _estimate_text_tokens(raw_text)
     return result
+
+
+CHAT_REPLY_MAX_CHARS = 70
+
+
+def _shorten_reply(reply: str, max_chars: int = CHAT_REPLY_MAX_CHARS) -> str:
+    """Keep long replies to the first sentence plus the closing question, so the question is never lost."""
+    reply = reply.strip()
+    sentences = [part for part in re.findall(r"[^。！？!?]+[。！？!?]*", reply) if part.strip()]
+    if len(reply) <= max_chars and len(sentences) <= 2:
+        return reply
+    if len(sentences) <= 1:
+        return reply
+    first = sentences[0].strip()
+    question = next((part.strip() for part in reversed(sentences[1:]) if part.strip().endswith(("？", "?"))), "")
+    if question:
+        return first + question
+    second = sentences[1].strip()
+    return first + second if len(first) + len(second) <= max_chars else first
 
 
 def _evidence_in_message(evidence: str, message: str) -> bool:
