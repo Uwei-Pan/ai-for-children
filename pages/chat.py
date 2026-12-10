@@ -7,6 +7,7 @@ from typing import Any
 import streamlit as st
 
 from database.db_connection import DatabaseConnectionError
+from services.ai_call_log_service import record_ai_call, usage_summary
 from services.ai_service import analyze_child_message
 from services.chat_reward_service import evaluate_chat_token_events, token_event_total
 from services.chat_session_service import list_chat_sessions, save_chat_session
@@ -19,6 +20,7 @@ from services.chat_usage_service import (
 )
 from services.child_service import get_child
 from services.safety_service import AI_FLAGGED, crisis_reply, detect_crisis, record_alert
+from services.sprout_service import record_sprouts
 from services.strength_service import save_chat_log, save_child_strength
 from services.token_service import award_chat_tokens
 
@@ -68,6 +70,7 @@ def render() -> None:
     _render_input(child, session, loading_slot)
     _render_close_controls(child, session)
     _render_history(child["child_id"])
+    _render_research_panel()
 
 
 def _get_current_session(child: dict[str, Any]) -> dict[str, Any]:
@@ -237,7 +240,20 @@ def _submit_message(
         return True
 
     result = analyze_child_message(child, cleaned, history=session["messages"][:user_message_index])
+    st.session_state["last_ai_debug"] = {
+        "message": cleaned,
+        "ai_mode": result.get("ai_mode", "baseline"),
+        "usage": result.get("usage", {}),
+        "rag": result.get("rag", {}),
+        "rag_error": result.get("rag_error", ""),
+        "detected": [item.get("strength_name") for item in result.get("detected_strengths", [])],
+        "sprouts": [item.get("strength_name") for item in result.get("sprout_strengths", [])],
+    }
     if result.get("mode") == "gemini":
+        try:
+            record_ai_call(child["child_id"], "chat", result)
+        except DatabaseConnectionError:
+            pass  # research logging must never block the chat
         tokens_used = int(result.get("estimated_tokens_used") or 0)
         if tokens_used <= 0:
             tokens_used = estimated_next_tokens + estimate_text_tokens(result.get("reply_to_child", ""))
@@ -251,7 +267,16 @@ def _submit_message(
         _append_crisis_reply(child, session, cleaned, AI_FLAGGED, [], is_suggestion, ai_reply=result["reply_to_child"])
         return True
 
-    if is_suggestion:
+    if result.get("sprout_strengths") and not is_suggestion:
+        # Sprouts are only recorded for teachers: no tokens, no strength score.
+        try:
+            record_sprouts(child["child_id"], "chat", cleaned, result["sprout_strengths"])
+        except DatabaseConnectionError:
+            pass
+
+    # A sprout ("我希望以後能…") only gets verbal praise: no tokens of any kind.
+    sprout_only = bool(result.get("sprout_strengths")) and not result["detected_strengths"]
+    if is_suggestion or sprout_only:
         token_events = []
         tokens_earned = 0
     elif _needs_detail_first(cleaned, result.get("emotion", "")):
@@ -655,3 +680,73 @@ def _session_label(session: dict[str, Any]) -> str:
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+AI_MODE_LABELS = {"baseline": "現在的做法（24 項定義全部放進提示詞）", "rag": "RAG（檢索候選品格與老師回應範例）"}
+
+
+def _render_research_panel() -> None:
+    """POC demo controls: switch AI mode and see what retrieval found. Not meant for children."""
+    with st.expander("研究模式（POC 展示用）", icon=":material/science:"):
+        current = st.session_state.get("ai_mode_override") or "baseline"
+        choice = st.radio(
+            "AI 模式",
+            list(AI_MODE_LABELS),
+            index=list(AI_MODE_LABELS).index(current) if current in AI_MODE_LABELS else 0,
+            format_func=AI_MODE_LABELS.get,
+            key="ai_mode_radio",
+        )
+        st.session_state["ai_mode_override"] = choice
+
+        debug = st.session_state.get("last_ai_debug")
+        if debug:
+            usage = debug.get("usage") or {}
+            st.markdown(f"**上一則訊息**：{escape(debug['message'])}")
+            cols = st.columns(4)
+            cols[0].metric("模式", "RAG" if debug["ai_mode"] == "rag" else "現在的做法")
+            cols[1].metric("輸入 tokens", usage.get("prompt_tokens", "—"))
+            cols[2].metric("檢索毫秒", usage.get("retrieval_ms", "—"))
+            cols[3].metric("LLM 毫秒", usage.get("llm_ms", "—"))
+            st.caption(
+                "做到了：" + ("、".join(debug["detected"]) or "無")
+                + "　萌芽：" + ("、".join(debug.get("sprouts", [])) or "無")
+            )
+            if debug.get("rag_error"):
+                st.warning("RAG 無法使用，已改用現在的做法：" + debug["rag_error"])
+            rag = debug.get("rag") or {}
+            if rag:
+                st.caption(
+                    "候選品格："
+                    + ("、".join(f"{c['strength_name']}（{c['best_score']:.2f}）" for c in rag.get("candidates", [])) or "無")
+                )
+                st.dataframe(
+                    [{"相似句子": e["text"], "標籤": e["label"], "相似度": e["score"]} for e in rag.get("examples", [])],
+                    hide_index=True,
+                    width="stretch",
+                )
+                replies = rag.get("reply_examples", [])
+                if replies:
+                    st.markdown("**參考的老師回應（情境 → 回應）**")
+                    for reply in replies:
+                        st.text(reply)
+        try:
+            summary = usage_summary()
+        except DatabaseConnectionError:
+            summary = []
+        if summary:
+            st.markdown("**累計用量（真實 token 數）**")
+            st.dataframe(
+                [
+                    {
+                        "模式": "RAG" if row["ai_mode"] == "rag" else "現在的做法",
+                        "呼叫次數": row["calls"],
+                        "平均輸入 tokens": row["avg_prompt_tokens"],
+                        "平均輸出 tokens": row["avg_output_tokens"],
+                        "平均快取 tokens": row["avg_cached_tokens"],
+                        "平均毫秒": row["avg_ms"],
+                    }
+                    for row in summary
+                ],
+                hide_index=True,
+                width="stretch",
+            )

@@ -2,6 +2,7 @@ import streamlit as st
 
 from database.db_connection import DatabaseConnectionError
 from services.child_service import authenticate_child
+from services.security_service import login_throttle
 
 
 def render() -> None:
@@ -17,10 +18,15 @@ def render() -> None:
 
     with st.form("login_form"):
         username = st.text_input("帳號", value="studentB", placeholder="例如：studentB")
-        password = st.text_input("密碼", type="password", value="1234", placeholder="例如：輸入你的密碼")
+        password = st.text_input("密碼", type="password", placeholder="輸入你的密碼")
         submitted = st.form_submit_button("進入我的基地", use_container_width=True)
 
     if submitted:
+        throttle_key = username.strip().lower()
+        locked = login_throttle.seconds_locked(throttle_key)
+        if locked:
+            st.error(f"密碼錯太多次了，請 {max(1, locked // 60)} 分鐘後再試，或請老師幫忙。")
+            return
         try:
             child = authenticate_child(username, password)
         except DatabaseConnectionError as exc:
@@ -29,8 +35,10 @@ def render() -> None:
             return
 
         if not child:
+            login_throttle.record_failure(throttle_key)
             st.error("帳號或密碼不正確。")
             return
+        login_throttle.reset(throttle_key)
 
         st.session_state["child_id"] = child["child_id"]
         st.session_state["page"] = "dashboard"
@@ -43,8 +51,7 @@ def render() -> None:
             <span class="kid-tag chip-c">studentB</span>
             <span class="kid-tag chip-d">studentC</span>
             <span class="kid-tag chip-e">studentD</span>
-            這類格式；例如 <span class="kid-tag chip-c">studentB</span>。密碼都是
-            <span class="kid-tag chip-a">1234</span>。
+            這類格式；例如 <span class="kid-tag chip-c">studentB</span>。密碼請向老師索取。
         </div>
         """,
         unsafe_allow_html=True,

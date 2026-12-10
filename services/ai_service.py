@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ DEFAULT_RESULT = {
     "reply_to_child": "謝謝你願意跟我說。聽起來今天有一些感受在心裡，我會陪你慢慢整理。你想先說說最在意的是哪一件事嗎？",
     "emotion": "未明",
     "detected_strengths": [],
+    "sprout_strengths": [],
     "should_award_tokens": True,
     "tokens_earned": 10,
     "follow_up_question": "你想先說說最在意的是哪一件事嗎？",
@@ -167,7 +169,10 @@ def analyze_child_message(
     child_profile: dict[str, Any],
     message: str,
     history: list[dict[str, Any]] | None = None,
+    *,
+    mode: str | None = None,
 ) -> dict[str, Any]:
+    """mode: "baseline" or "rag"; defaults to the AI_MODE setting (baseline when unset)."""
     _load_ai_environment()
     cleaned = message.strip()
     if not cleaned:
@@ -182,10 +187,37 @@ def analyze_child_message(
     if not api_key:
         return _mock_analyze(cleaned, "沒有設定有效的 GEMINI_API_KEY，使用 mock mode。", child_profile)
 
+    chosen = mode or ("rag" if _rag_mode_enabled() else "baseline")
     try:
-        return _analyze_with_gemini(child_profile, cleaned, api_key, history or [])
+        return _analyze_with_gemini(child_profile, cleaned, api_key, history or [], mode=chosen)
     except Exception as exc:
+        if chosen == "rag":
+            # A missing or broken RAG store must not break the chat; fall back to baseline.
+            try:
+                result = _analyze_with_gemini(child_profile, cleaned, api_key, history or [], mode="baseline")
+                result["rag_error"] = str(exc)[:300]
+                return result
+            except Exception as baseline_exc:
+                exc = baseline_exc
         return _mock_analyze(cleaned, _format_gemini_error(exc), child_profile)
+
+
+def _rag_mode_enabled() -> bool:
+    import streamlit as st
+
+    override = st.session_state.get("ai_mode_override") if _in_streamlit() else None
+    if override in {"baseline", "rag"}:
+        return override == "rag"
+    return os.getenv("AI_MODE", "").strip().lower() == "rag"
+
+
+def _in_streamlit() -> bool:
+    try:
+        from streamlit.runtime import exists
+
+        return exists()
+    except Exception:
+        return False
 
 
 def analyze_diary_entry(child_profile: dict[str, Any], content: str) -> dict[str, Any]:
@@ -507,42 +539,164 @@ def _analyze_with_gemini(
     message: str,
     api_key: str,
     history: list[dict[str, Any]],
+    *,
+    mode: str = "baseline",
+    exclude_student: str = "",
 ) -> dict[str, Any]:
+    """Analyse one chat message.
+
+    mode="baseline": all 24 strength definitions go into the prompt.
+    mode="rag": only the candidate strengths found by the strength KB, plus
+    similar labelled sentences and teacher reply examples.
+    """
     try:
         from google import genai
         from google.genai import types
     except ImportError as exc:
         return _mock_analyze(message, f"缺少 google-genai 套件：{exc}", child_profile)
 
+    started = time.perf_counter()
+    rag_info: dict[str, Any] = {}
+    if mode == "rag":
+        reference, rag_info = _build_rag_reference(message, api_key, exclude_student=exclude_student)
+    else:
+        reference = _build_full_reference()
+    retrieval_ms = int((time.perf_counter() - started) * 1000)
+
     client = genai.Client(api_key=api_key)
+    prompt = _build_chat_prompt(child_profile, message, history, reference)
+    llm_started = time.perf_counter()
+    response, used_model = _generate_gemini_content(
+        client,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            max_output_tokens=CHAT_GEMINI_MAX_OUTPUT_TOKENS,
+            temperature=0.2,
+            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+        ),
+        max_retries=1,
+    )
+    llm_ms = int((time.perf_counter() - llm_started) * 1000)
+    raw_text = getattr(response, "text", "") or ""
+    result = _normalize_result(_parse_json(raw_text), message)
+    allowed = set(rag_info.get("allowed_strengths") or ALLOWED_STRENGTH_NAMES)
+    def grounded(item: dict[str, Any]) -> bool:
+        return item.get("strength_name") in allowed and _evidence_in_message(item.get("evidence_text", ""), message)
+
+    result["detected_strengths"] = [item for item in result["detected_strengths"] if grounded(item)]
+    result["sprout_strengths"] = [item for item in result.get("sprout_strengths", []) if grounded(item)]
+    result["reply_to_child"] = _shorten_reply(result["reply_to_child"])
+    result["mode"] = "gemini"
+    result["ai_mode"] = mode
+    result["error"] = ""
+    result["model"] = used_model
+    usage = _usage_from_response(response)
+    usage.update({"retrieval_ms": retrieval_ms, "llm_ms": llm_ms, "prompt_chars": len(prompt)})
+    result["usage"] = usage
+    result["rag"] = rag_info
+    # Real counts from Gemini when available; the estimate is only a fallback.
+    result["estimated_tokens_used"] = usage.get("total_tokens") or (
+        _estimate_text_tokens(prompt) + _estimate_text_tokens(raw_text)
+    )
+    return result
+
+
+def _usage_from_response(response: Any) -> dict[str, Any]:
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return {}
+    return {
+        "prompt_tokens": int(getattr(meta, "prompt_token_count", 0) or 0),
+        "output_tokens": int(getattr(meta, "candidates_token_count", 0) or 0),
+        "cached_tokens": int(getattr(meta, "cached_content_token_count", 0) or 0),
+        "total_tokens": int(getattr(meta, "total_token_count", 0) or 0),
+    }
+
+
+def _build_full_reference() -> str:
+    return f"""{build_strength_prompt_context()}
+
+只能使用以下 24 種優勢名稱，不可以創造其他名稱：
+{", ".join(sorted(ALLOWED_STRENGTH_NAMES))}"""
+
+
+def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "") -> tuple[str, dict[str, Any]]:
+    from services.rag_service import (
+        embed_texts,
+        format_reply_examples,
+        format_strength_examples,
+        search_replies,
+        search_strengths,
+    )
+
+    query = embed_texts([message], api_key)[0]
+    found = search_strengths(query, exclude_student=exclude_student)
+    candidates = [item["strength_name"] for item in found["candidates"]][:RAG_MAX_CANDIDATES]
+    try:
+        replies = search_replies(query, candidates, exclude_student=exclude_student)
+    except Exception:  # the reply KB is optional
+        replies = []
+
+    definition_lines = []
+    for name in candidates:
+        definition = get_strength_definition_by_name(name) or {}
+        indicators = "；".join(definition.get("behavior_indicators", [])[:2])
+        definition_lines.append(
+            f"- {name}：{definition.get('core_definition', '')} 行為指標：{indicators}。"
+            f"注意：{definition.get('not_overinterpret', '')}"
+        )
+    candidate_text = "\n".join(definition_lines) or "（沒有找到相似的品格，這句話很可能沒有展現品格）"
+    reference = f"""檢索到的候選優勢（由相似句子找到，只是候選；請依定義判斷，可以一個都不選）：
+{candidate_text}
+
+相似的已標註句子（「無」代表沒有展現品格，「萌芽」代表只是想做；只供比對判斷方式，不是這次的證據）：
+{format_strength_examples(found)}
+
+老師在相似情境的回應方式（只學語氣和做法，不要照抄句子）：
+{format_reply_examples(replies)}
+
+detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都一樣）；都不符合就回傳 []。"""
+    info = {
+        "allowed_strengths": candidates,
+        "candidates": found["candidates"][:RAG_MAX_CANDIDATES],
+        "top_score": found["top_score"],
+        "nearest_is_none": found["nearest_is_none"],
+        "examples": [
+            {
+                "text": e["text"],
+                "label": e["label"],
+                "evidence_type": e.get("evidence_type", ""),
+                "source": e.get("source", ""),
+                "score": round(e["score"], 3),
+            }
+            for e in found["examples"][:6]
+        ],
+        "reply_examples": [f"{r.get('event', '')} → {r.get('reply', '')}" for r in replies],
+    }
+    return reference, info
+
+
+RAG_MAX_CANDIDATES = 5
+
+
+def _build_chat_prompt(
+    child_profile: dict[str, Any],
+    message: str,
+    history: list[dict[str, Any]],
+    reference: str,
+) -> str:
+    """Fixed rules first and per-message content last, so Gemini can reuse the cached prefix."""
     strengths = [
         item.get("name_zh")
         for item in child_profile.get("owned_strengths", [])
         if item.get("name_zh")
     ]
     # 調整聊天回覆長度與語氣時，優先修改下方「回覆方式」段落。
-    prompt = f"""
+    return f"""
 你是一位溫暖、支持、鼓勵孩子的 ai-for-children AI 夥伴。請用繁體中文回覆。
 你的任務不是批評、命令或診斷孩子，而是陪孩子一起理解感受、看見自己的優勢，並給出簡單可行的小建議。
 你會使用 24 個成長亮點作為觀察參考，但不得要求孩子填寫問卷，也不得宣稱這是正式心理測驗。
-
-孩子資料：
-- 名字：{child_profile.get("name", "孩子")}
-- 已知優勢：{", ".join(sorted(set(strengths))) if strengths else "尚未提供"}
-
-{build_strength_prompt_context()}
-
-可引用的過去匿名案例（輔導老師過去的觀察；「你」指這位孩子，「同學」指其他人）：
-{_build_case_context(child_profile)}
-
-最近的對話（由舊到新）：
-{_format_chat_history(history)}
-
-孩子這次的訊息：
-{message}
-
-只能使用以下 24 種優勢名稱，不可以創造其他名稱：
-{", ".join(sorted(ALLOWED_STRENGTH_NAMES))}
 
 請只回傳 JSON，不要加 Markdown。格式必須是：
 {{
@@ -551,8 +705,8 @@ def _analyze_with_gemini(
   "detected_strengths": [
     {{
       "strength_name": "優勢名稱",
-      "evidence_type": "demonstrated",
-      "evidence": "孩子原話中實際做到的那個行為",
+      "evidence_type": "demonstrated 或 intention",
+      "evidence": "孩子原話中的那一段",
       "confidence": 0.0
     }}
   ],
@@ -571,14 +725,16 @@ def _analyze_with_gemini(
 - 優勢是可成長的觀察，不是固定人格標籤，也不要說任何優勢是弱點。
 
 判斷優勢（detected_strengths）：
-- 只列「孩子本人、已經實際做到」的行為，evidence_type 填 "demonstrated"，evidence 照抄「孩子這次的訊息」裡的那段原文。最多 1 個，沒有就回傳 []。
-- 只根據「孩子這次的訊息」判斷；過去案例和最近的對話只能拿來回覆和鼓勵，不能當作這次的證據。
-- 這些情況都不列入：希望或打算做到（「我想更有毅力」）、對自己沒信心（「我很容易放棄」）、假設的事、別人做的事、只是提到品格名稱。
-- 「希望」這項優勢：只說出想達成的目標，或同時懷疑自己做不到（「我想考上理想學校，但不知道能不能做到」），還不算；要有為目標訂的具體計畫或行動（「我每天多讀半小時，想考上理想學校」），或挫折後相信自己能變好並想好下一步，才算。
+- 把孩子這次的訊息分成三種情況，evidence 照抄「孩子這次的訊息」裡的那段原文，最多列 1 個：
+  1. 做到了（demonstrated）：孩子本人已經實際做到的行為（「我今天幫同學撿鉛筆」）。
+  2. 萌芽（intention）：孩子想做、希望做到或打算做，但還沒做（「我希望以後能幫助同學」）。列出那個品格，evidence_type 填 "intention"。回覆時肯定這個想法，並邀請孩子想一件明天就能做的小事；不要說孩子已經具備這個品格。
+  3. 沒有（不列入，回傳 []）：做的人不是孩子（「同學幫助了我」）、否定或沒做到（「我沒有幫他」）、對自己沒信心（「我很容易放棄」）、日常閒聊、只是提到品格名稱。別人幫了孩子時，可以溫和問孩子當時有沒有說什麼或做什麼（例如「你有跟他說什麼嗎？」）。
+- 只根據「孩子這次的訊息」判斷；過去案例和最近的對話只能拿來回覆和鼓勵，不能當作這次的證據。例外：如果上一輪小幫手問了孩子怎麼回應，而孩子這次說自己做了（例如「我有跟他說謝謝」），就依這次的訊息判斷為做到了。
+- 「希望」這項優勢：只說出想達成的目標，或同時懷疑自己做不到（「我想考上理想學校，但不知道能不能做到」），還不算做到；要有為目標訂的具體計畫或行動（「我每天多讀半小時，想考上理想學校」），或挫折後相信自己能變好並想好下一步，才算做到。
 - 看不出孩子實際做了什麼時（例如「幫同學寫作業」看不出是教他還是替他寫），不要判斷，改用一個問題請孩子說清楚。
 - 孩子說負面情緒、衝突或委屈時，先接住情緒；如果孩子也說了自己實際做到的好行為（例如生氣後冷靜下來、主動道歉），可以肯定並列入。
 - 「今天很累」「不知道」「還好」這類低訊息內容不要判斷；可以溫柔說明多說一點故事才能看見亮點。
-- 以上方「24 個成長亮點觀察參考」的定義和「注意」為準。
+- 以下方「優勢參考」的定義和「注意」為準。
 
 引用過去案例：
 - 只能用「可引用的過去匿名案例」中明確存在的內容；沒有相關案例就不可編造，只用一般鼓勵語氣。
@@ -590,29 +746,23 @@ def _analyze_with_gemini(
 安全：
 - 如果孩子提到危險、自傷、想傷害自己、被傷害、被威脅或嚴重情緒困擾，要先溫柔接住，並明確建議孩子立刻找可信任的大人、老師、輔導老師或家人協助；不要只用一般鼓勵帶過。
 - 只要孩子的訊息可能涉及自傷、輕生、被打、被虐待、被性騷擾、被威脅、被霸凌或嚴重情緒困擾（即使說得很含糊），safety_concern 就設為 true，detected_strengths 回傳 []；其他情況設為 false。
+
+==== 優勢參考 ====
+{reference}
+
+==== 這位孩子 ====
+- 名字：{child_profile.get("name", "孩子")}
+- 已知優勢：{", ".join(sorted(set(strengths))) if strengths else "尚未提供"}
+
+可引用的過去匿名案例（輔導老師過去的觀察；「你」指這位孩子，「同學」指其他人）：
+{_build_case_context(child_profile)}
+
+最近的對話（由舊到新）：
+{_format_chat_history(history)}
+
+孩子這次的訊息：
+{message}
 """
-    response, used_model = _generate_gemini_content(
-        client,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            max_output_tokens=CHAT_GEMINI_MAX_OUTPUT_TOKENS,
-            temperature=0.2,
-            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
-        ),
-        max_retries=1,
-    )
-    raw_text = getattr(response, "text", "") or ""
-    result = _normalize_result(_parse_json(raw_text), message)
-    result["detected_strengths"] = [
-        item for item in result["detected_strengths"] if _evidence_in_message(item.get("evidence_text", ""), message)
-    ]
-    result["reply_to_child"] = _shorten_reply(result["reply_to_child"])
-    result["mode"] = "gemini"
-    result["error"] = ""
-    result["model"] = used_model
-    result["estimated_tokens_used"] = _estimate_text_tokens(prompt) + _estimate_text_tokens(raw_text)
-    return result
 
 
 CHAT_REPLY_MAX_CHARS = 70
@@ -874,7 +1024,11 @@ def _normalize_result(result: dict[str, Any], message: str) -> dict[str, Any]:
     detected = normalized.get("detected_strengths")
     if not isinstance(detected, list):
         detected = []
-    normalized["detected_strengths"] = _clean_detected_strengths(detected)
+    cleaned = _clean_detected_strengths(detected)
+    # Only "demonstrated" counts for tokens, strength records and growth. Intentions
+    # ("我希望以後能幫助同學") are kept apart as sprouts: praised, never scored.
+    normalized["detected_strengths"] = [item for item in cleaned if item["evidence_type"] == "demonstrated"]
+    normalized["sprout_strengths"] = [item for item in cleaned if item["evidence_type"] == "intention"]
     normalized["should_award_tokens"] = bool(normalized.get("should_award_tokens", True))
     normalized["tokens_earned"] = 10 if normalized["should_award_tokens"] else 0
     normalized["reply_to_child"] = str(normalized.get("reply_to_child") or DEFAULT_RESULT["reply_to_child"])
@@ -894,9 +1048,12 @@ def _clean_detected_strengths(detected: list[Any]) -> list[dict[str, Any]]:
         strength_name = normalize_strength_name(str(item["strength_name"]))
         if strength_name not in ALLOWED_STRENGTH_NAMES or strength_name in seen:
             continue
-        # Wishes, self-doubt and other people's actions are not evidence the child showed a strength.
+        # "demonstrated" = the child did it; "intention" = a sprout (a wish or plan, not done yet).
+        # Anything else (someone else did it, self-doubt) is not evidence of the child's strength.
         evidence_type = str(item.get("evidence_type") or "demonstrated").strip().lower()
-        if evidence_type != "demonstrated":
+        if evidence_type in {"sprout", "萌芽"}:
+            evidence_type = "intention"
+        if evidence_type not in {"demonstrated", "intention"}:
             continue
 
         item = dict(item)

@@ -22,3 +22,7 @@ data/chat_sessions/
 !.agents/skills/find-skills/
 !.agents/skills/find-skills/SKILL.md
 skills-lock.json
+
+# Derived from student records; never commit
+data/private/
+data/student_strength_profiles.json

@@ -67,6 +67,28 @@ def initialize_database() -> None:
 
     _run_sql_file(BASE_DIR / "schema.sql")
     _run_sql_file(BASE_DIR / "seed_data.sql")
+    hash_plaintext_passwords()
+
+
+def hash_plaintext_passwords() -> int:
+    """Seed data holds demo passwords in plain text; store bcrypt hashes instead."""
+    import bcrypt
+
+    updated = 0
+    with get_connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT child_id, password_hash FROM children")
+            for row in cursor.fetchall():
+                stored = str(row["password_hash"] or "")
+                if not stored or stored.startswith(("$2a$", "$2b$", "$2y$")):
+                    continue
+                hashed = bcrypt.hashpw(stored.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
+                cursor.execute(
+                    "UPDATE children SET password_hash = %s WHERE child_id = %s", (hashed, row["child_id"])
+                )
+                updated += 1
+        conn.commit()
+    return updated
 
 
 if __name__ == "__main__":

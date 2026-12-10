@@ -1,6 +1,7 @@
 from typing import Any
 
 from database.db_connection import execute, fetch_all, fetch_one
+from services.security_service import hash_password, verify_password
 from services.strength_service import get_child_strengths
 
 
@@ -17,10 +18,15 @@ def authenticate_child(username: str, password: str) -> dict[str, Any] | None:
     if not child:
         return None
 
-    # MVP: seed data uses a simple password value in password_hash.
-    # The column name keeps the future migration path to real hashes clear.
-    if child["password_hash"] != password:
+    matches, needs_rehash = verify_password(password, child["password_hash"])
+    if not matches:
         return None
+    if needs_rehash:
+        # Old seed rows store plain text; replace it with a bcrypt hash on first login.
+        execute(
+            "UPDATE children SET password_hash = %s WHERE child_id = %s",
+            (hash_password(password), child["child_id"]),
+        )
     child.pop("password_hash", None)
     return hydrate_child(child)
 

@@ -220,7 +220,7 @@ The seed data includes demo children from `studentB` through `studentP`. A few e
 | `studentC` | `1234` |
 | `studentD` | `1234` |
 
-The current MVP stores simplified demo passwords in the `children.password_hash` column. For production use, replace this with a real password hashing and account-management flow.
+Passwords are stored as bcrypt hashes. `database/init_db.py` hashes the demo passwords from the seed data, and any old plain-text row is replaced with a hash on its first successful login. The login form no longer pre-fills the password. Five wrong passwords lock that username for five minutes.
 
 ## Environment Variables
 
@@ -236,6 +236,8 @@ The current MVP stores simplified demo passwords in the `children.password_hash`
 | `TASK_REVIEW_PASSWORD` | Recommended | empty | Password for counselor task review |
 | `COUNSELOR_TASK_REVIEW_PASSWORD` | No | empty | Alternative key for task review password |
 | `CHAT_AI_DAILY_TOKEN_LIMIT` | No | app default | Optional daily AI chat token limit |
+| `AI_MODE` | No | `baseline` | `rag` uses the RAG knowledge bases for chat; can also be switched in the chat page's research panel |
+| `RAG_DATA_DIR` | No | `data/private/rag` | Where the built RAG knowledge bases are stored |
 
 Do not commit real `.env`, `.env.local`, `.envc`, or `.streamlit/secrets.toml` files.
 
@@ -333,11 +335,38 @@ Suggested viewport checks:
 - Tablet: `768px`
 - Desktop: `1440px`
 
+## RAG Proof of Concept
+
+Chat can run in two modes, switchable in the chat page's "研究模式（POC 展示用）" panel:
+
+- **baseline**: all 24 strength definitions go into the prompt.
+- **rag**: the child's sentence is embedded (`gemini-embedding-001`) and compared with two local vector stores. The strength KB gives candidate strengths and similar labelled sentences; the teacher reply KB gives examples of how teachers responded in similar situations. Only the candidate definitions go into the prompt, and the LLM still makes the final decision, because embeddings cannot tell "我幫助同學" from "同學幫助我".
+
+```bash
+python scripts/rag/build_all.py      # build the knowledge bases (needs GEMINI_API_KEY)
+python scripts/rag/evaluate.py       # baseline vs RAG (real data) vs RAG (real + generated), 3 runs each
+python scripts/rag/evaluate.py --retrieval   # retrieval-only k / threshold sweep, no LLM calls
+python scripts/check_offline.py      # crisis detection and security checks, no API or database
+```
+
+**Three evidence types.** The model sorts each message into *demonstrated* (the child did it: tokens and strength records as before), *intention* / 萌芽 (the child wants to, e.g. "我希望以後能幫助同學": verbal praise and a small next step, no tokens, never counted in scores or growth) or *none* (someone else did it, negation, everyday talk: no strength; the helper may ask how the child responded). Sprouts are stored in `strength_sprouts` and shown only in the counselor-password "老師檢視" section of the growth dashboard, marked done once the same strength is later demonstrated.
+
+**Data sources.** `data/rag/strength_seeds.json`, `data/rag/reply_seeds.json` and `data/rag/eval_authored.json` are hand-written and contain no student data. The built stores in `data/private/rag/` are derived from anonymised student records and are not committed:
+
+| Store | Contents |
+|---|---|
+| `strength_kb_real` / `reply_kb_real` | teacher-labelled records rewritten into child voice + hand-written seeds |
+| `strength_kb` / `reply_kb` (used by the app) | the above + Gemini-generated sentences and replies, every row marked `source: "ai_generated_unreviewed"` |
+
+Generated rows are never used in the evaluation set. Paraphrases list the students whose sentences inspired them (`derived_from_students`), so leave-one-student-out evaluation skips them too. Switch stores with `RAG_STRENGTH_STORE` / `RAG_REPLY_STORE`. Every chat call's real token counts and latency are stored in the `ai_call_logs` table.
+
 ## Security and Production Considerations
 
-This is an MVP prototype, not a production child-safety system. Before production use, prioritize:
+This is an MVP prototype, not a production child-safety system. Already in place: bcrypt password hashes, login lockout after repeated failures, constant-time counselor password checks with lockout, the counselor alerts page locking itself after 15 idle minutes, and student records (`data/student_strength_profiles.json`, `data/private/`) kept out of Git. Note that older commits still contain the student profile file; removing it from history needs a history rewrite and force push, which has not been done.
 
-- Real password hashing and account lifecycle management
+Before production use, prioritize:
+
+- Account lifecycle: forced password change, per-child initial passwords, password reset
 - Role-based access for children, counselors, and administrators
 - Privacy review for child-related records
 - Database backups and migration strategy

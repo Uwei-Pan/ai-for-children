@@ -14,8 +14,10 @@ from services.avatar_assets import (
     get_selected_outfit_profile,
     outfit_visual_html,
 )
+from pages.counselor_gate import counselor_unlocked
 from services.child_service import get_child
 from services.growth_dashboard_service import build_growth_dashboard
+from services.sprout_service import list_sprouts
 
 
 SOURCE_LABELS = {
@@ -86,6 +88,7 @@ def render() -> None:
     _render_trend(dashboard)
     _render_sources(dashboard)
     _render_detail_table(dashboard)
+    _render_teacher_sprouts(str(child_id), dashboard)
 
 
 def _render_summary(summary: dict[str, Any]) -> None:
@@ -347,3 +350,83 @@ def _render_detail_table(dashboard: dict[str, Any]) -> None:
         ]
     )
     st.dataframe(df, hide_index=True, use_container_width=True)
+
+
+TEACHER_UNLOCK_KEY = "growth_teacher_unlocked"
+
+
+def _render_teacher_sprouts(child_id: str, dashboard: dict[str, Any]) -> None:
+    """Teacher-only view of strength sprouts (wishes not yet acted on).
+
+    Sprouts never change the charts, scores or ranks above, and children never
+    see sprout numbers: this section sits behind the counselor password.
+    """
+    st.divider()
+    with st.expander("老師檢視：萌芽中的品格（需輔導員密碼）", icon=":material/lock:"):
+        st.caption(
+            "萌芽是孩子說「想做、希望做到」但還沒做到的品格。萌芽不給代幣，"
+            "也不算進上面的品格分數和成長圖；孩子端只會收到口頭肯定。日期為台灣時間。"
+        )
+        if not counselor_unlocked(TEACHER_UNLOCK_KEY, lock_label="鎖定老師檢視"):
+            return
+        try:
+            sprouts = list_sprouts(child_id)
+        except DatabaseConnectionError as exc:
+            st.error(str(exc))
+            return
+        _render_sprout_cards(dashboard, sprouts)
+        _render_sprout_table(sprouts)
+
+
+def _render_sprout_cards(dashboard: dict[str, Any], sprouts: list[dict[str, Any]]) -> None:
+    done_counts = {
+        item["strength_name"]: int(item.get("current_count") or 0)
+        for item in dashboard.get("comparison") or []
+    }
+    sprout_counts: dict[str, int] = {}
+    for row in sprouts:
+        sprout_counts[row["strength_name"]] = sprout_counts.get(row["strength_name"], 0) + 1
+    names = [name for name, count in sorted(done_counts.items(), key=lambda pair: -pair[1]) if count > 0]
+    names += sorted(name for name in sprout_counts if done_counts.get(name, 0) == 0)
+    if not names:
+        st.caption("目前還沒有品格紀錄或萌芽。")
+        return
+    rows = []
+    for name in names:
+        done = done_counts.get(name, 0)
+        sprout = sprout_counts.get(name, 0)
+        sprout_html = (
+            f'<span style="border:1px dashed #7fb069;border-radius:10px;padding:1px 8px;color:#4f7a3a;">'
+            f"🌱 萌芽 {sprout} 次</span>"
+            if sprout
+            else ""
+        )
+        faded = "opacity:0.55;" if done == 0 else ""
+        done_text = f"做到 {done} 次" if done else "還沒做到"
+        rows.append(
+            f'<div style="display:flex;gap:14px;align-items:center;padding:4px 0;{faded}">'
+            f'<strong style="min-width:5em;">{escape(name)}</strong><span>{done_text}</span>{sprout_html}</div>'
+        )
+    st.markdown("**品格紀錄與萌芽**（做到次數＝上方「現在」的次數；淡色代表只有萌芽、還沒做到）")
+    st.markdown("".join(rows), unsafe_allow_html=True)
+
+
+def _render_sprout_table(sprouts: list[dict[str, Any]]) -> None:
+    st.markdown("**萌芽中的品格**")
+    if not sprouts:
+        st.caption("目前沒有萌芽紀錄。孩子在聊天中說出「想做、希望做到」的好事時，會記錄在這裡。")
+        return
+    rows = []
+    for row in sprouts:
+        created = row.get("created_at_tw")
+        done = row.get("done_at_tw")
+        rows.append(
+            {
+                "品格": row["strength_name"],
+                "孩子說的話": row["quote"],
+                "日期": created.strftime("%Y-%m-%d %H:%M") if created else "",
+                "狀態": f"✅ {done:%m/%d} 做到了" if done else "🌱 萌芽中",
+            }
+        )
+    # A dataframe shows the child's words as plain text (no Markdown or HTML rendering).
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)

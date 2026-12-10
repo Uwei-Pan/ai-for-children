@@ -4,11 +4,12 @@ from typing import Any
 import streamlit as st
 
 from database.db_connection import DatabaseConnectionError
-from pages.todo import _get_counselor_task_review_password, _missing_review_password_message
+from pages.counselor_gate import counselor_unlocked
 from services.safety_service import CATEGORY_LABELS, list_alerts, resolve_alert, to_taipei_time
 
 
 SOURCE_LABELS = {"chat": "聊天", "diary": "日記"}
+# The page holds children's crisis messages; it locks again after 15 idle minutes.
 UNLOCK_KEY = "safety_alerts_unlocked"
 
 
@@ -16,13 +17,8 @@ def render() -> None:
     st.title("輔導員警示")
     st.caption("孩子在聊天或日記中提到可能的危機時，會記錄在這裡。這一頁只給輔導老師使用。時間為台灣時間。")
 
-    if not st.session_state.get(UNLOCK_KEY):
-        _render_unlock()
+    if not counselor_unlocked(UNLOCK_KEY):
         return
-
-    if st.button("鎖定此頁", icon=":material/lock:"):
-        st.session_state.pop(UNLOCK_KEY, None)
-        st.rerun()
 
     try:
         open_alerts = list_alerts("open")
@@ -40,20 +36,6 @@ def render() -> None:
     with st.expander(f"最近已處理（{len(resolved_alerts)}）"):
         for alert in resolved_alerts:
             _render_alert(alert, resolvable=False)
-
-
-def _render_unlock() -> None:
-    expected = _get_counselor_task_review_password()
-    if not expected:
-        st.warning(_missing_review_password_message())
-        return
-    with st.form("safety_alerts_unlock"):
-        password = st.text_input("輔導員密碼", type="password")
-        if st.form_submit_button("進入"):
-            if password == expected:
-                st.session_state[UNLOCK_KEY] = True
-                st.rerun()
-            st.error("密碼不正確。")
 
 
 def _render_alert(alert: dict[str, Any], *, resolvable: bool) -> None:

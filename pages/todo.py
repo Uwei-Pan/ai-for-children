@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 
 from database.db_connection import DatabaseConnectionError
 from services.child_service import get_child
+from services.security_service import counselor_throttle, secrets_match
 from services.todo_service import complete_todo, create_todo, delete_todo, list_todos
 
 
@@ -168,9 +169,15 @@ def _render_pending_task_review() -> None:
                 if not review_password:
                     st.error(_missing_review_password_message())
                     return
-                if password != review_password:
+                locked = counselor_throttle.seconds_locked("counselor")
+                if locked:
+                    st.error(f"輔導員密碼錯太多次，請 {max(1, locked // 60)} 分鐘後再試。")
+                    return
+                if not secrets_match(password, review_password):
+                    counselor_throttle.record_failure("counselor")
                     st.warning("密碼不正確，請再請輔導員確認一次。")
                     return
+                counselor_throttle.reset("counselor")
                 try:
                     create_todo(
                         child_id=str(pending["child_id"]),
@@ -216,9 +223,15 @@ def _render_pending_task_completion_review() -> None:
                 if not review_password:
                     st.error(_missing_review_password_message())
                     return
-                if password != review_password:
+                locked = counselor_throttle.seconds_locked("counselor")
+                if locked:
+                    st.error(f"輔導員密碼錯太多次，請 {max(1, locked // 60)} 分鐘後再試。")
+                    return
+                if not secrets_match(password, review_password):
+                    counselor_throttle.record_failure("counselor")
                     st.warning("密碼不正確，請再請輔導員確認一次。")
                     return
+                counselor_throttle.reset("counselor")
                 try:
                     earned = complete_todo(str(pending["child_id"]), int(pending["todo_id"]))
                 except (DatabaseConnectionError, ValueError) as exc:
