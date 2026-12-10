@@ -31,11 +31,11 @@ PLACEHOLDER_API_KEYS = {
     "change_me",
 }
 DIARY_STRENGTH_CONFIDENCE_THRESHOLD = 0.65
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DIARY_GEMINI_MIN_CHINESE_CHARS = 10
 DIARY_GEMINI_MAX_INPUT_CHARS = 500
-DIARY_GEMINI_MAX_OUTPUT_TOKENS = 150
-CHAT_GEMINI_MAX_OUTPUT_TOKENS = 180
+DIARY_GEMINI_MAX_OUTPUT_TOKENS = 400
+CHAT_GEMINI_MAX_OUTPUT_TOKENS = 400
 REFLECTION_GEMINI_MAX_OUTPUT_TOKENS = 120
 
 load_dotenv(dotenv_path=ENVC_PATH, override=False)
@@ -163,7 +163,11 @@ def get_gemini_setup_status() -> dict[str, Any]:
     }
 
 
-def analyze_child_message(child_profile: dict[str, Any], message: str) -> dict[str, Any]:
+def analyze_child_message(
+    child_profile: dict[str, Any],
+    message: str,
+    history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     _load_ai_environment()
     cleaned = message.strip()
     if not cleaned:
@@ -179,7 +183,7 @@ def analyze_child_message(child_profile: dict[str, Any], message: str) -> dict[s
         return _mock_analyze(cleaned, "沒有設定有效的 GEMINI_API_KEY，使用 mock mode。", child_profile)
 
     try:
-        return _analyze_with_gemini(child_profile, cleaned, api_key)
+        return _analyze_with_gemini(child_profile, cleaned, api_key, history or [])
     except Exception as exc:
         return _mock_analyze(cleaned, _format_gemini_error(exc), child_profile)
 
@@ -253,25 +257,26 @@ def _analyze_diary_with_gemini(
 
     client = genai.Client(api_key=api_key)
     prompt = f"""
-你是兒童日記優勢判斷助手。
-請根據日記內容判斷是否明確出現以下任一優勢：
-仁慈、勇敢、勤奮、希望、感恩、自我規範、社交智慧、真誠、好奇、創造力、領導、團隊合作、公平、寬恕、謙虛、審慎、幽默、愛、愛學習、判斷力、觀察力、毅力、欣賞美與卓越、靈性。
+你是兒童日記優勢判斷助手。請找出日記裡「孩子本人已經實際做到」的品格優勢，最多 3 項。
+只能使用以下優勢名稱：
+{"、".join(sorted(ALLOWED_STRENGTH_NAMES))}
 
 規則：
-1. 只有明確出現行為或想法時才判斷優勢。
-2. 不明確就 has_strength=false。
-3. 不要硬判斷。
-4. 只回傳 JSON，不要其他文字。
+1. 一篇日記可能有好幾件事，請每件事分開判斷；每個優勢都要對應到日記裡的一句原文。
+2. 只算孩子本人已經做到的行為。希望或打算做到、假設的事、別人做的事，都不算。
+3. 不明確就不要列；沒有就回傳空陣列，不要硬判斷。
+4. 不要因為孩子心情不好或遇到困難，就說他缺少某個優勢。
+5. 只回傳 JSON，不要其他文字。
 
 日記：
 {content}
 
 回傳格式：
 {{
-  "has_strength": true/false,
-  "strength_name": "優勢名稱或 null",
-  "confidence": 0到1,
-  "encouragement": "一句溫柔鼓勵"
+  "strengths": [
+    {{"strength_name": "優勢名稱", "evidence": "日記裡的那一句原文", "confidence": 0到1}}
+  ],
+  "encouragement": "一句溫柔鼓勵，提到最明顯的一個亮點；沒有亮點就溫柔回應今天的內容"
 }}
 """
     response, used_model = _generate_gemini_content(
@@ -281,12 +286,13 @@ def _analyze_diary_with_gemini(
             response_mime_type="application/json",
             max_output_tokens=DIARY_GEMINI_MAX_OUTPUT_TOKENS,
             temperature=0.2,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
         ),
         max_retries=1,
     )
     parsed = _parse_json(getattr(response, "text", "") or "")
-    strength = _diary_strength_from_json(parsed, content)
+    strengths = _diary_strengths_from_json(parsed, content)
+    strength = strengths[0] if strengths else None
     encouragement = _safe_diary_encouragement(
         str(parsed.get("encouragement") or "").strip(),
         has_strength=bool(strength),
@@ -294,7 +300,7 @@ def _analyze_diary_with_gemini(
     return {
         "reply_to_child": encouragement,
         "emotion": _guess_emotion(content),
-        "detected_strengths": [strength] if strength else [],
+        "detected_strengths": strengths,
         "should_award_tokens": True,
         "tokens_earned": 0,
         "follow_up_question": "",
@@ -311,6 +317,23 @@ def _analyze_diary_with_gemini(
     }
 
 
+def _diary_strengths_from_json(parsed: dict[str, Any], content: str) -> list[dict[str, Any]]:
+    items = parsed.get("strengths")
+    if not isinstance(items, list):
+        # Older single-strength format, e.g. from the analysis cache.
+        items = [parsed] if parsed.get("has_strength") else []
+    strengths: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        strength = _diary_strength_from_json({"has_strength": True, **item}, content)
+        if strength and strength["strength_name"] not in {s["strength_name"] for s in strengths}:
+            strengths.append(strength)
+        if len(strengths) >= 3:
+            break
+    return strengths
+
+
 def _diary_strength_from_json(parsed: dict[str, Any], content: str) -> dict[str, Any] | None:
     if not bool(parsed.get("has_strength")):
         return None
@@ -325,6 +348,7 @@ def _diary_strength_from_json(parsed: dict[str, Any], content: str) -> dict[str,
     if confidence < DIARY_STRENGTH_CONFIDENCE_THRESHOLD:
         return None
     reason = str(parsed.get("reason") or "")
+    evidence = str(parsed.get("evidence") or "").strip() or content
     definition = get_strength_definition_by_name(strength_name) or {}
     return {
         "strength_name": strength_name,
@@ -332,8 +356,8 @@ def _diary_strength_from_json(parsed: dict[str, Any], content: str) -> dict[str,
         "confidence": confidence,
         "evidence_count": 1,
         "evidence_sources": ["journal"],
-        "evidence_quotes": [content[:220]],
-        "evidence_text": content,
+        "evidence_quotes": [evidence[:220]],
+        "evidence_text": evidence,
         "reason": reason,
         "reasoning_summary": reason or f"日記中呈現了「{strength_name}」的具體線索。",
         "child_friendly_feedback": str(
@@ -412,7 +436,7 @@ def _validate_reflection_with_gemini(
             response_mime_type="application/json",
             max_output_tokens=REFLECTION_GEMINI_MAX_OUTPUT_TOKENS,
             temperature=0.2,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
         ),
         max_retries=1,
     )
@@ -479,7 +503,10 @@ def _has_long_repeated_run(text: str) -> bool:
 
 
 def _analyze_with_gemini(
-    child_profile: dict[str, Any], message: str, api_key: str
+    child_profile: dict[str, Any],
+    message: str,
+    api_key: str,
+    history: list[dict[str, Any]],
 ) -> dict[str, Any]:
     try:
         from google import genai
@@ -493,7 +520,7 @@ def _analyze_with_gemini(
         for item in child_profile.get("owned_strengths", [])
         if item.get("name_zh")
     ]
-    # 調整聊天回覆長度與語氣時，優先修改下方「規則」段落。
+    # 調整聊天回覆長度與語氣時，優先修改下方「回覆方式」段落。
     prompt = f"""
 你是一位溫暖、支持、鼓勵孩子的 ai-for-children AI 夥伴。請用繁體中文回覆。
 你的任務不是批評、命令或診斷孩子，而是陪孩子一起理解感受、看見自己的優勢，並給出簡單可行的小建議。
@@ -508,7 +535,10 @@ def _analyze_with_gemini(
 可引用的過去匿名案例（輔導老師過去的觀察；「你」指這位孩子，「同學」指其他人）：
 {_build_case_context(child_profile)}
 
-孩子訊息：
+最近的對話（由舊到新）：
+{_format_chat_history(history)}
+
+孩子這次的訊息：
 {message}
 
 只能使用以下 24 種優勢名稱，不可以創造其他名稱：
@@ -521,39 +551,40 @@ def _analyze_with_gemini(
   "detected_strengths": [
     {{
       "strength_name": "優勢名稱",
+      "evidence_type": "demonstrated",
+      "evidence": "孩子原話中實際做到的那個行為",
       "confidence": 0.0
     }}
   ],
-  "follow_up_question": "一個簡單追問",
+  "follow_up_question": "reply_to_child 裡的那一個問題；沒有就留空字串",
   "safety_concern": false
 }}
 
-規則：
-- reply_to_child 要像可靠的大哥哥大姐姐，溫暖、鼓勵、有陪伴感，不要像老師訓話。
-- reply_to_child 請短而溫柔：最多 2 句，總長 55 個中文字以內。
-- 回覆結構建議：一句接住孩子的情緒；一句肯定具體努力或亮點；一句給小小下一步或追問。不要每次都完整長篇整理。
-- 如果要提到優勢，只提 1 個最明確的優勢，並用一句話說完，不要長篇解釋。
-- 一次只問 1 個主要問題，不要一次丟很多問題給孩子。
-- follow_up_question 也要短，只留 1 個清楚問題，約 14 個中文字以內。
-- 可以自然引導孩子多說「發生了什麼、當時感覺、做了什麼選擇、哪裡做得不錯、要不要試一個小任務」。
-- 如果孩子分享太短，例如「嗨」「不知道」「還好」，請溫柔說明還需要多一點故事才能看見亮點，並只追問一個具體問題。
-- 如果孩子說的是負面內容、被誤會、被罵、衝突、生氣、難過、委屈或壓力，請先承接情緒並追問細節；detected_strengths 回傳 []，不要急著判斷優勢。
-- 不要在 reply_to_child 裡自行宣告精確代幣數；後端會依照孩子分享的具體度附加實際代幣提示。
-- 可以用自然口吻提醒：「說得越具體，我越能看見你的亮點，也可能幫你獲得優勢代幣。」
-- 不責備、不說教、不過度診斷，也不要要求孩子立刻變好。
-- 不要每次都硬整理優勢。
-- 如果只是「今天很累」「不知道」「還好」這類低訊息內容，不要新增優勢。
-- 如果具體行為紀錄還不夠完整，detected_strengths 請留空，或將 confidence_level 設為 low 並在 reasoning_summary 標示「可以繼續觀察」。
-- 如果兩項優勢證據量接近，可以在 reasoning_summary 說「相近」或「可能並列」，不要強行排序。
-- 不要說任何優勢是弱點，也不要把孩子和其他學生比較。
-- 優勢是可成長的觀察，不是固定人格標籤。
-- 如果孩子低落、自責或挫折，先承接情緒，不急著貼標籤。
-- detected_strengths 最多 1 個，沒有明確證據就回傳 []。
-- 如果要提到過去案例，只能使用「可引用的過去匿名案例」中明確存在的內容。
-- 如果案例清單沒有相關內容，不可以編造過去事件，只能用一般鼓勵語氣。
-- 只有當孩子這次說的事情和某個過去案例的優勢明顯相關時，才引用 1 個案例，並用孩子聽得懂的話簡短說，例如「我記得你之前…」；不要每次都引用。
-- 引用案例時不要照抄老師的評語或分析用語，也不要提到其他同學、老師或家人的細節。
-- 判斷優勢時以上方「24 個成長亮點觀察參考」的定義和「注意」為準。
+回覆方式：
+- 像可靠的大哥哥大姐姐，溫暖、鼓勵、有陪伴感，不要像老師訓話。
+- reply_to_child 嚴格限制最多 2 句、60 個中文字以內：第一句接住情緒或肯定具體行為（要引用過去案例時放在這一句），第二句可以是一個小問題或小建議。整段最多只問 1 個問題。
+- 提到優勢時只提 1 個，用一句話說完，不要長篇解釋。
+- 參考「最近的對話」延續話題，不要重複問孩子已經回答過的問題。
+- 不要在 reply_to_child 裡宣告代幣數，後端會另外附上代幣提示。
+- 不責備、不說教、不過度診斷，不要求孩子立刻變好，也不要把孩子和其他學生比較。
+- 優勢是可成長的觀察，不是固定人格標籤，也不要說任何優勢是弱點。
+
+判斷優勢（detected_strengths）：
+- 只列「孩子本人、已經實際做到」的行為，evidence_type 填 "demonstrated"，evidence 照抄「孩子這次的訊息」裡的那段原文。最多 1 個，沒有就回傳 []。
+- 只根據「孩子這次的訊息」判斷；過去案例和最近的對話只能拿來回覆和鼓勵，不能當作這次的證據。
+- 這些情況都不列入：希望或打算做到（「我想更有毅力」「我想考上理想學校」）、對自己沒信心（「我很容易放棄」）、假設的事、別人做的事、只是提到品格名稱。
+- 看不出孩子實際做了什麼時（例如「幫同學寫作業」看不出是教他還是替他寫），不要判斷，改用一個問題請孩子說清楚。
+- 孩子說負面情緒、衝突或委屈時，先接住情緒；如果孩子也說了自己實際做到的好行為（例如生氣後冷靜下來、主動道歉），可以肯定並列入。
+- 「今天很累」「不知道」「還好」這類低訊息內容不要判斷；可以溫柔說明多說一點故事才能看見亮點。
+- 以上方「24 個成長亮點觀察參考」的定義和「注意」為準。
+
+引用過去案例：
+- 只能用「可引用的過去匿名案例」中明確存在的內容；沒有相關案例就不可編造，只用一般鼓勵語氣。
+- 孩子這次說的事和某個案例的優勢明顯相關時，才引用 1 個，用孩子聽得懂的話簡短說，例如「我記得你之前…」；不要每次都引用。
+- 孩子對自己沒信心、想放棄，或希望自己更好時，如果有相關案例，優先引用 1 個具體的過去經驗，幫孩子看見自己曾經做到過。
+- 不照抄老師的評語或分析用語，也不要提到其他同學、老師或家人的細節。
+
+安全：
 - 如果孩子提到危險、自傷、想傷害自己、被傷害、被威脅或嚴重情緒困擾，要先溫柔接住，並明確建議孩子立刻找可信任的大人、老師、輔導老師或家人協助；不要只用一般鼓勵帶過。
 - 只要孩子的訊息可能涉及自傷、輕生、被打、被虐待、被性騷擾、被威脅、被霸凌或嚴重情緒困擾（即使說得很含糊），safety_concern 就設為 true，detected_strengths 回傳 []；其他情況設為 false。
 """
@@ -564,17 +595,40 @@ def _analyze_with_gemini(
             response_mime_type="application/json",
             max_output_tokens=CHAT_GEMINI_MAX_OUTPUT_TOKENS,
             temperature=0.2,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
         ),
         max_retries=1,
     )
     raw_text = getattr(response, "text", "") or ""
     result = _normalize_result(_parse_json(raw_text), message)
+    result["detected_strengths"] = [
+        item for item in result["detected_strengths"] if _evidence_in_message(item.get("evidence_text", ""), message)
+    ]
     result["mode"] = "gemini"
     result["error"] = ""
     result["model"] = used_model
     result["estimated_tokens_used"] = _estimate_text_tokens(prompt) + _estimate_text_tokens(raw_text)
     return result
+
+
+def _evidence_in_message(evidence: str, message: str) -> bool:
+    """True when most of the cited evidence comes from the child's own message, not a past case."""
+    evidence_chars = [ch for ch in evidence if not ch.isspace() and ch not in "，。、！？,.!?「」"]
+    if not evidence_chars:
+        return False
+    found = sum(1 for ch in evidence_chars if ch in message)
+    return found / len(evidence_chars) >= 0.7
+
+
+def _format_chat_history(history: list[dict[str, Any]], max_messages: int = 6) -> str:
+    lines = []
+    for item in history[-max_messages:]:
+        content = re.sub(r"\s+", " ", str(item.get("content") or "")).strip()
+        if not content:
+            continue
+        speaker = "孩子" if item.get("role") == "user" else "小幫手"
+        lines.append(f"{speaker}：{content[:150]}")
+    return "\n".join(lines) or "（這是本次聊天的第一句話）"
 
 
 def _build_case_context(child_profile: dict[str, Any]) -> str:
@@ -817,9 +871,16 @@ def _clean_detected_strengths(detected: list[Any]) -> list[dict[str, Any]]:
         strength_name = normalize_strength_name(str(item["strength_name"]))
         if strength_name not in ALLOWED_STRENGTH_NAMES or strength_name in seen:
             continue
+        # Wishes, self-doubt and other people's actions are not evidence the child showed a strength.
+        evidence_type = str(item.get("evidence_type") or "demonstrated").strip().lower()
+        if evidence_type != "demonstrated":
+            continue
 
         item = dict(item)
         item["strength_name"] = strength_name
+        item["evidence_type"] = evidence_type
+        if item.get("evidence") and not item.get("evidence_text"):
+            item["evidence_text"] = str(item["evidence"])
         item["confidence_level"] = _clean_confidence_level(
             str(item.get("confidence_level") or ""),
             item.get("confidence"),

@@ -14,7 +14,7 @@ The project is designed as a portfolio-friendly prototype: it demonstrates a ful
 | 資料庫 | MySQL | 儲存使用者、聊天、日記、優勢、代幣、遊戲、服裝與任務資料 |
 | 資料庫連線 | PyMySQL | 讓 Python service 連接 MySQL |
 | AI 服務 | Google Gemini API | 產生兒少友善回覆、日記回饋、優勢判斷與遊戲反思驗證 |
-| 預設 AI 模型 | `gemini-2.5-flash-lite` | 專案預設使用的 Gemini Flash 模型 |
+| 預設 AI 模型 | `gemini-3.5-flash-lite` | 專案預設使用的 Gemini Flash 模型 |
 | AI fallback | Rule-based / mock mode | 沒有有效 Gemini API key 時，仍能用本機規則維持 demo 流程 |
 | 資料視覺化 | Pandas, Altair | 建立成長儀表板中的圖表與統計摘要 |
 | 環境設定 | python-dotenv, Streamlit secrets | 讀取本機 `.env` 與部署平台 secrets |
@@ -232,7 +232,7 @@ The current MVP stores simplified demo passwords in the `children.password_hash`
 | `DB_PASSWORD` | No | empty | MySQL password |
 | `DB_NAME` | No | `ai_for_children` | Database name created by `database/init_db.py` |
 | `GEMINI_API_KEY` | No | empty | Enables Gemini-backed AI responses when valid |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash-lite` | Gemini Flash model override |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini Flash model override |
 | `TASK_REVIEW_PASSWORD` | Recommended | empty | Password for counselor task review |
 | `COUNSELOR_TASK_REVIEW_PASSWORD` | No | empty | Alternative key for task review password |
 | `CHAT_AI_DAILY_TOKEN_LIMIT` | No | app default | Optional daily AI chat token limit |

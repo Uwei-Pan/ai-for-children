@@ -236,7 +236,7 @@ def _submit_message(
         }
         return True
 
-    result = analyze_child_message(child, cleaned)
+    result = analyze_child_message(child, cleaned, history=session["messages"][:user_message_index])
     if result.get("mode") == "gemini":
         tokens_used = int(result.get("estimated_tokens_used") or 0)
         if tokens_used <= 0:
@@ -519,6 +519,9 @@ def _with_token_guidance(
     if tokens_earned > 0:
         reason_text = _token_reason_text(token_events)
         return f"{reply}\n\n我看見你{reason_text}，獲得 +{tokens_earned} 優勢代幣。"
+    if "？" in reply or "?" in reply:
+        # The reply already asks one question; a second generic one would overload the child.
+        return reply
     return (
         f"{reply}\n\n我還需要多一點故事，才能更好看見你的亮點。"
         "你可以再告訴我：當時發生了什麼事，或你做了什麼選擇嗎？"
