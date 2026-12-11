@@ -18,3 +18,4 @@
 | `rag_eval_group_a_bal.md`、`rag_eval_group_b_bal.md` | A、B 組 | 品格平衡投票 |
 | `rag_error_review_*_all.md` | 全部 1,233 句 | 判錯題目盲測複查 |
 | `reply_judge_baseline_vs_rag.md` | 測試集 × 3 次 | 回覆品質盲測 |
+| `reply_judge_rag_vs_rag_reply_*.md`、`rag_eval_*_reply.md` | 開發集、保留集 | 回覆提醒 |

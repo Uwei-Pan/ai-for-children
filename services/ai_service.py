@@ -706,7 +706,7 @@ def _build_rag_reference(message: str, api_key: str, *, exclude_student: str = "
 {TEACHER_HINT if style in ("teacher", "teacher_grouped") else ""}
 老師在相似情境的回應方式（只學語氣和做法，不要照抄句子）：
 {format_reply_examples(replies)}
-
+{REPLY_HINT if _reply_hint_on() else ""}
 detected_strengths 只能從上面的候選優勢中選（做到了或萌芽都一樣）；都不符合就回傳 []。"""
     info = {
         "allowed_strengths": candidates,
@@ -748,6 +748,18 @@ TEACHER_HINT = (
     "判斷提示：上面的相似句子是老師過去實際的標註。如果孩子這次的行為和某幾句很像，"
     "請優先採用那些句子的品格，因為老師對這類行為習慣這樣判斷；只有定義明顯不符時才改選其他候選。\n"
 )
+
+
+# The teacher reply examples are long and full of advice; without this reminder the RAG
+# replies drift away from "short, then one small question" (blind reply judge, docs/rag_tuning.md).
+REPLY_HINT = (
+    "（老師的例子比較長，你的 reply_to_child 仍要照「回覆方式」：最多 2 句、60 字以內，"
+    "先具體說出孩子做了什麼，第二句用一個簡單的問題邀請孩子多說一點或想想下一步。）\n"
+)
+
+
+def _reply_hint_on() -> bool:
+    return os.getenv("RAG_REPLY_HINT", "0") == "1"
 
 
 def _example_count() -> int:

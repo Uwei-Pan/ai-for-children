@@ -66,6 +66,8 @@ VARIANTS = {
                  "full_defs": True},
     "rag_bal": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0,
                 "vote": "balanced", "top_k": 30},
+    "rag_reply": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0,
+                  "reply_hint": True},
     "rag_flash": {"mode": "rag", "strength_store": "strength_kb", "reply_store": "reply_kb", "definitions": 0,
                   "model": "gemini-3.5-flash"},
 }
@@ -86,6 +88,7 @@ VARIANT_NAMES = {
     "rag_flash": "RAG（gemini-3.5-flash）",
     "rag_full": "24 項定義＋相似例句",
     "rag_bal": "RAG（品格平衡投票，k=30）",
+    "rag_reply": "RAG（回覆提醒：簡短＋一個問題）",
 }
 RECORD_TYPE = "輔導紀錄改寫"
 
@@ -139,6 +142,7 @@ def _use_variant(name: str) -> str:
     os.environ["RAG_FALLBACK_SCORE"] = str(config.get("fallback", 0))
     os.environ["RAG_PROMPT_STYLE"] = config.get("style", "default")
     os.environ["RAG_CANDIDATE_SOURCE"] = config.get("candidates", "vector")
+    os.environ["RAG_REPLY_HINT"] = "1" if config.get("reply_hint") else "0"
     os.environ["RAG_VOTE"] = config.get("vote", "sum")
     os.environ["RAG_TOP_K"] = str(config.get("top_k", 12))
     os.environ["RAG_WITH_FULL_DEFS"] = "1" if config.get("full_defs") else "0"
